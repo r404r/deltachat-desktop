@@ -103,6 +103,7 @@ jobs:
         with:
           # same toolchain as r404r-release.yml
           toolchain: stable
+          components: rustfmt, clippy
       - uses: actions/cache@v4
         with:
           path: |
@@ -126,3 +127,10 @@ jobs:
         env:
           VERSION_INFO_GIT_REF: testing
         run: cargo test --workspace --locked
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+      - name: cargo clippy
+        env:
+          # clippy compiles, so build.rs needs the same override as cargo check
+          VERSION_INFO_GIT_REF: ${{ github.sha }}
+        run: cargo clippy --workspace --tests --examples --locked
