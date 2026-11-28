@@ -95,6 +95,18 @@ function normalizeFingerprint(fingerprint: string | undefined): string {
   return fingerprint.replace(/\s+/g, '').toUpperCase()
 }
 
+/**
+ * Group a fingerprint into chunks of 4 hex characters.
+ *
+ * `checkQr` already returns a spaced fingerprint, sometimes split across
+ * lines. Whitespace counts toward `/.{1,4}/` unless it is removed first.
+ */
+export function formatFingerprint(hex: string): string {
+  const clean = hex.replace(/\s+/g, '').toUpperCase()
+  if (!clean) return ''
+  return clean.match(/.{1,4}/g)?.join(' ') ?? clean
+}
+
 function blockMatchingName(
   blocks: FingerprintBlock[],
   displayName: string | undefined

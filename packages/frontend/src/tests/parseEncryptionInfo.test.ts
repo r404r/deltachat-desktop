@@ -1,7 +1,10 @@
 import { expect } from 'chai'
 import { describe, it } from 'mocha'
 
-import { parseFingerprintFromInfo } from '../utils/parseEncryptionInfo.js'
+import {
+  formatFingerprint,
+  parseFingerprintFromInfo,
+} from '../utils/parseEncryptionInfo.js'
 
 const SELF_FP = 'AAAA 1111 AAAA 1111 AAAA\n1111 AAAA 1111 AAAA 1111'
 const OTHER_FP = 'BBBB 2222 BBBB 2222 BBBB\n2222 BBBB 2222 BBBB 2222'
@@ -118,5 +121,30 @@ describe('parseFingerprintFromInfo', () => {
     expect(parseFingerprintFromInfo(info, other.addr, undefined, 'Bob')).to.eq(
       OTHER_FP_FLAT
     )
+  })
+})
+
+const CONTINUOUS_40 = '8b26229b3bc6f11339e3397ddbd8d09d52683b90'
+const GROUPED_40 = '8B26 229B 3BC6 F113 39E3 397D DBD8 D09D 5268 3B90'
+
+describe('formatFingerprint', () => {
+  it('groups a continuous 40-character hex string into chunks of 4', () => {
+    expect(formatFingerprint(CONTINUOUS_40.toUpperCase())).to.eq(GROUPED_40)
+  })
+
+  it('regroups a fingerprint that already has spaces or newlines', () => {
+    const withNewlines = '8B26 229B 3BC6 F113 39E3\n397D DBD8 D09D 5268 3B90'
+    expect(formatFingerprint(GROUPED_40)).to.eq(GROUPED_40)
+    expect(formatFingerprint(withNewlines)).to.eq(GROUPED_40)
+  })
+
+  it('uppercases lowercase hex before grouping', () => {
+    expect(formatFingerprint(CONTINUOUS_40)).to.eq(GROUPED_40)
+    expect(formatFingerprint(GROUPED_40.toLowerCase())).to.eq(GROUPED_40)
+  })
+
+  it('returns an empty string for an empty or whitespace-only value', () => {
+    expect(formatFingerprint('')).to.eq('')
+    expect(formatFingerprint(' \n\t ')).to.eq('')
   })
 })
