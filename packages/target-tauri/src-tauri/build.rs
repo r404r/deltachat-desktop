@@ -102,19 +102,8 @@ fn gather_process_stdout(command: &str, args: &[&str]) -> Result<String, String>
     }
 }
 
-/// Fallback used only when `git describe --tags` fails.
-/// A present version keeps the `r404r-v` prefix so it cannot collide with
-/// upstream's bare `v{version}`. A missing version is `unknown`.
-fn fallback_git_ref(version: Option<&str>, sha: Option<&str>) -> String {
-    let version = version.map(str::trim).filter(|value| !value.is_empty());
-    let Some(version) = version else {
-        return "unknown".to_owned();
-    };
-    match sha.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(sha) => format!("r404r-v{version}-g{sha}"),
-        None => format!("r404r-v{version}"),
-    }
-}
+#[path = "src/fallback_git_ref.rs"]
+mod fallback_git_ref;
 
 fn get_git_ref() -> String {
     if let Ok(git_ref) = std::env::var("VERSION_INFO_GIT_REF") {
@@ -126,7 +115,7 @@ fn get_git_ref() -> String {
     let git_describe = gather_process_stdout("git", &["describe", "--tags"]).unwrap_or_else(|_| {
         let version = std::env::var("CARGO_PKG_VERSION").ok();
         let sha = gather_process_stdout("git", &["rev-parse", "--short", "HEAD"]).ok();
-        fallback_git_ref(version.as_deref(), sha.as_deref())
+        fallback_git_ref::fallback_git_ref(version.as_deref(), sha.as_deref())
     });
     let git_branch;
 
@@ -150,21 +139,5 @@ fn get_git_ref() -> String {
         git_describe
     } else {
         format!("{git_describe}-{git_branch}")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fallback_git_ref;
-
-    #[test]
-    fn fallback_strings_do_not_call_git() {
-        assert_eq!(
-            fallback_git_ref(Some("2.69.1"), Some("abc1234")),
-            "r404r-v2.69.1-gabc1234"
-        );
-        assert_eq!(fallback_git_ref(Some("2.69.1"), None), "r404r-v2.69.1");
-        assert_eq!(fallback_git_ref(None, Some("abc1234")), "unknown");
-        assert_ne!(fallback_git_ref(Some("2.69.1"), None), "v2.69.1");
     }
 }
