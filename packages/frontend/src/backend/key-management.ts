@@ -1,3 +1,4 @@
+import { C } from '@deltachat/jsonrpc-client'
 import { BackendRemote } from '../backend-com'
 import { unknownErrorToString } from '@deltachat-desktop/shared/unknownErrorToString'
 import { getLogger } from '@deltachat-desktop/shared/logger'
@@ -61,13 +62,17 @@ export interface KeyOperationResult {
  *
  * If `checkQr` does not yield a fingerprint (e.g. unexpected QR kind), fall
  * back to a regex parse of the QR URI as a best-effort.
+ *
+ * The address is the self contact's address. Core 2.69 removed the
+ * `configured_addr` config key (c1d367cad); `getConfig` now throws
+ * `unknown key "configured_addr"`.
  */
 export async function getAccountKeyInfo(
   accountId: number
 ): Promise<AccountKeyInfo> {
   const [qr, address] = await Promise.all([
     BackendRemote.rpc.getChatSecurejoinQrCode(accountId, null),
-    BackendRemote.rpc.getConfig(accountId, 'configured_addr'),
+    readSelfAddress(accountId),
   ])
 
   let fingerprint = ''
@@ -220,6 +225,25 @@ export async function exportSelfSecretKey(
 }
 
 // -- Helpers --
+
+/**
+ * Account address for the key screen.
+ *
+ * `getContact` on the self id can fail before the account is configured.
+ * Return `''` so the fingerprint from the setup QR still renders.
+ */
+async function readSelfAddress(accountId: number): Promise<string> {
+  try {
+    const selfContact = await BackendRemote.rpc.getContact(
+      accountId,
+      C.DC_CONTACT_ID_SELF
+    )
+    return selfContact.address ?? ''
+  } catch (err) {
+    log.warn('getContact(DC_CONTACT_ID_SELF) failed', err)
+    return ''
+  }
+}
 
 /**
  * Parse fingerprint from an OPENPGP4FPR QR URI.
