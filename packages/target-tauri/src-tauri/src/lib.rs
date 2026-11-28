@@ -72,6 +72,9 @@ mod themes;
 mod tray;
 mod util;
 mod webxdc;
+// Unit-tested here because `cargo test` does not compile `#[cfg(test)]` in build.rs.
+#[cfg(test)]
+mod fallback_git_ref;
 
 const DEFAULT_WINDOW_WIDTH: f64 = 800.;
 const DEFAULT_WINDOW_HEIGHT: f64 = 600.;

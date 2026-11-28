@@ -191,9 +191,7 @@ pub(crate) async fn download_files(
     #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         let _ = (app, files);
-        return Err(
-            "opening folders is not supported by tauri on ios and android".to_owned(),
-        );
+        return Err("opening folders is not supported by tauri on ios and android".to_owned());
     }
 
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -284,9 +282,7 @@ fn copy_without_overwrite(dir: &Path, filename: &str, src: &Path) -> Result<(), 
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        copy_without_overwrite, download_destination_name, sanitize_download_filename,
-    };
+    use super::{copy_without_overwrite, download_destination_name, sanitize_download_filename};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -309,10 +305,7 @@ mod tests {
         assert_eq!(download_destination_name("photo.jpg", 1), "photo (1).jpg");
         assert_eq!(download_destination_name("photo.jpg", 2), "photo (2).jpg");
         assert_eq!(download_destination_name("README", 1), "README (1)");
-        assert_eq!(
-            download_destination_name(".gitignore", 1),
-            ".gitignore (1)"
-        );
+        assert_eq!(download_destination_name(".gitignore", 1), ".gitignore (1)");
         assert_eq!(download_destination_name("a.tar.gz", 1), "a.tar (1).gz");
     }
 

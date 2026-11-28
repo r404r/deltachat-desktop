@@ -102,13 +102,21 @@ fn gather_process_stdout(command: &str, args: &[&str]) -> Result<String, String>
     }
 }
 
+#[path = "src/fallback_git_ref.rs"]
+mod fallback_git_ref;
+
 fn get_git_ref() -> String {
     if let Ok(git_ref) = std::env::var("VERSION_INFO_GIT_REF") {
         return git_ref;
     }
 
-    let git_describe = gather_process_stdout("git", &["describe", "--tags"])
-        .expect("git describe failed;Hint: you could also set VERSION_INFO_GIT_REF manually");
+    // Successful describe is returned as-is (later, with the branch suffix).
+    // Do not replace a real description such as r404r-v2.69.1 with this fallback.
+    let git_describe = gather_process_stdout("git", &["describe", "--tags"]).unwrap_or_else(|_| {
+        let version = std::env::var("CARGO_PKG_VERSION").ok();
+        let sha = gather_process_stdout("git", &["rev-parse", "--short", "HEAD"]).ok();
+        fallback_git_ref::fallback_git_ref(version.as_deref(), sha.as_deref())
+    });
     let git_branch;
 
     if let Ok(git_symbolic_ref) =

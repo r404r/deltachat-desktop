@@ -8,6 +8,14 @@
       "sourceMaps": true,
       "restart": true,
       "port": 9229
+    },
+    {
+      "type": "lldb",
+      "request": "launch",
+      "name": "Launch dev build",
+      "program": "${workspaceFolder}/target/debug/deltachat-tauri",
+      "args": [],
+      "cwd": "${workspaceFolder}"
     }
   ]
 }

@@ -62,27 +62,87 @@ packageDirectories
     }
   })
 
-// check Cargo.toml
+// check Cargo.toml. A tree without the Tauri crate skips this whole section.
 
 const cargoFilePath = './packages/target-tauri/src-tauri/Cargo.toml'
-const configFile = readFileSync(cargoFilePath, 'utf8')
 
-const currentVersionInCargo = /^version = "(.*?)"/m.exec(configFile)[1]
-
-if (checkOnly) {
-  if (currentVersionInCargo !== version) {
-    checkFailed = true
-    console.log(
-      `- delta tauri has incorrect version: (expected ${version}) (actual ${currentVersionInCargo})`
+function readCatalogJsonrpcVersion() {
+  const catalogPath = 'pnpm-workspace.yaml'
+  const catalog = readFileSync(catalogPath, 'utf8')
+  const match =
+    /['"]@deltachat\/jsonrpc-client['"]\s*:\s*['"]?v?(\d+\.\d+\.\d+)['"]?/.exec(
+      catalog
     )
+  if (!match) {
+    console.error(
+      '❌ Error: pnpm-workspace.yaml catalog has no @deltachat/jsonrpc-client version'
+    )
+    process.exit(1)
   }
-} else {
-  writeFileSync(
-    cargoFilePath,
-    configFile.replace(/^version = "(.*?)"/m, `version = "${version}"`),
-    'utf8'
+  return match[1]
+}
+
+function readCoreCrateSpec(cargoToml, crateName) {
+  const escaped = crateName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(
+    `(^|\\n)\\s*${escaped}\\s*=\\s*\\{([^}]*)\\}`,
+    'm'
+  ).exec(cargoToml)
+  if (!match) {
+    return null
+  }
+  const body = match[2]
+  const tag = /tag\s*=\s*["']([^"']+)["']/.exec(body)
+  const depVersion = /version\s*=\s*["']([^"']+)["']/.exec(body)
+  return {
+    tag: tag ? tag[1] : null,
+    version: depVersion ? depVersion[1] : null,
+  }
+}
+
+if (!existsSync(cargoFilePath)) {
+  console.log(
+    'ℹ️ packages/target-tauri/src-tauri/Cargo.toml is absent; skipping Cargo package version and core tag/version checks'
   )
-  console.log(`✅ Updated Cargo.toml to ${version}`)
+} else {
+  const configFile = readFileSync(cargoFilePath, 'utf8')
+  const packageVersionMatch = /^version = "(.*?)"/m.exec(configFile)
+  const currentVersionInCargo = packageVersionMatch
+    ? packageVersionMatch[1]
+    : null
+
+  if (checkOnly) {
+    if (currentVersionInCargo !== version) {
+      checkFailed = true
+      console.log(
+        `- delta tauri has incorrect version: (expected ${version}) (actual ${currentVersionInCargo})`
+      )
+    }
+
+    // Core tag and version follow the catalog, not the desktop app version.
+    const coreVersion = readCatalogJsonrpcVersion()
+    const expectedTag = `v${coreVersion}`
+    for (const crateName of ['deltachat', 'deltachat-jsonrpc']) {
+      const spec = readCoreCrateSpec(configFile, crateName)
+      if (
+        !spec ||
+        spec.tag !== expectedTag ||
+        spec.version !== coreVersion
+      ) {
+        checkFailed = true
+        console.log(
+          `- ${crateName} tag/version does not match catalog @deltachat/jsonrpc-client ${coreVersion}: (expected tag ${expectedTag}, version ${coreVersion}) (actual tag ${spec ? spec.tag : 'missing'}, version ${spec ? spec.version : 'missing'})`
+        )
+      }
+    }
+  } else {
+    writeFileSync(
+      cargoFilePath,
+      configFile.replace(/^version = "(.*?)"/m, `version = "${version}"`),
+      'utf8'
+    )
+    console.log(`✅ Updated Cargo.toml to ${version}`)
+  }
 }
 
 if (checkOnly) {
