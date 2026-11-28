@@ -1,18 +1,11 @@
-import {
-  app,
-  BrowserWindow,
-  protocol,
-  ipcMain,
-  session,
-  screen,
-} from 'electron/main'
+import { app, BrowserWindow, protocol, session, screen } from 'electron/main'
 import Mime from 'mime-types'
 import { Menu, nativeImage, dialog, IpcMainInvokeEvent } from 'electron'
 import { join } from 'path'
 import { platform } from 'os'
 import { readdir, stat, rmdir, writeFile } from 'fs/promises'
 import { existsSync } from 'fs'
-import type DeltaChatController from './controller.js'
+import type { JRPCDeltaChat } from './controller.js'
 import { getLogger } from '@deltachat-desktop/shared/logger.js'
 import { getConfigPath, htmlDistDir } from '../application-constants.js'
 import { truncateText } from '@deltachat-desktop/shared/util.js'
@@ -38,6 +31,10 @@ import { getCurrentLocaleDate } from '../load-translations.js'
 import { openExternalHttpOrPromptToCopy } from './link-clicks.js'
 
 const log = getLogger('main/deltachat/webxdc')
+
+/** increase whenever static/xdcs/maps.xdc is updated */
+const BUNDLED_MAPS_VERSION = 2
+const MAPS_VERSION_CONFIG_KEY = 'ui.desktop.maps_version'
 
 type AppInstance = {
   win: BrowserWindow
@@ -75,10 +72,7 @@ const open_apps: {
  * and one for apps without internet access
  *
  * */
-const existing_sessions: string[] = []
-
-// TODO:
-// 2. on message deletion close webxdc if open and remove its DOMStorage data
+const existing_sessions: { [partition: string]: Promise<void> } = {}
 
 /**
  * see: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP
@@ -128,7 +122,10 @@ const DEFAULT_SIZE_MAP: Size = {
  */
 
 export default class DCWebxdc {
-  constructor(private readonly controller: DeltaChatController) {
+  constructor(
+    private readonly jsonrpcRemote: JRPCDeltaChat,
+    mainWindowIpc: Electron.BrowserWindow['webContents']['ipc']
+  ) {
     let dummyProxy_: { server: Server; url: string } | undefined
     const getDummyProxyUrl = async () => {
       if (dummyProxy_) {
@@ -207,73 +204,96 @@ export default class DCWebxdc {
       })
     })
 
-    const createSessionIfNotExists = async (
+    const createSession = async (
       accountId: number,
+      partition: string,
       internetAccess: boolean
-    ): Promise<string> => {
-      const partition = partitionKeyFromAccountId(accountId, internetAccess)
-      if (!existing_sessions.includes(partition)) {
-        const ses = session.fromPartition(partition, {
-          cache: false,
-        })
-        existing_sessions.push(partition)
+    ): Promise<void> => {
+      const ses = session.fromPartition(partition, {
+        cache: false,
+      })
 
-        // Thanks to the fact that we specify `host-resolver-rules`,
-        // no connection attempt to the proxy should occur at all,
-        // at least as of now.
-        // See https://www.chromium.org/developers/design-documents/network-stack/socks-proxy/ :
-        // > The "EXCLUDE" clause make an exception for "myproxy",
-        // > because otherwise Chrome would be unable to resolve
-        // > the address of the SOCKS proxy server itself,
-        // > and all requests would necessarily fail
-        // > with PROXY_CONNECTION_FAILED.
-        //
-        // However, let's still use our dummy TCP listener, just in case.
-        await ses.setProxy({
-          mode: 'fixed_servers',
-          proxyRules: await getDummyProxyUrl(),
-        })
-        await ses.closeAllConnections()
+      const loggedPermissionRequests = new Set<string>()
 
-        ses.webRequest.onBeforeRequest(
-          {
-            urls: ['<all_urls>'],
-          },
-          (details, cb) => {
-            let cancelRequest = true
-            if (details.url.startsWith('webxdc://')) {
-              cancelRequest = false
-            } else if (details.url.startsWith('devtools://')) {
-              // devtools can only be open at all if their risk was confirmed
-              cancelRequest = !Object.values(open_apps).some(
-                app => app.devToolsConfirmed
-              )
-            } else if (details.url.startsWith('https://')) {
-              cancelRequest = !internetAccess
-            }
-            cb({ cancel: cancelRequest })
+      const permission_handler = (permission: string) => {
+        const isAllowed: boolean = ALLOWED_PERMISSIONS.includes(permission)
+
+        // Prevent webxdcs from spamming the log
+        if (!loggedPermissionRequests.has(permission)) {
+          loggedPermissionRequests.add(permission)
+          if (isAllowed) {
+            log.info(`ALLOWED permission '${permission}' to webxdc`)
+          } else {
+            log.info(
+              `DENIED permission '${permission}' to webxdc. If you think that's a bug and you need that permission, then please open an issue on github.`
+            )
           }
-        )
-
-        // TODO also consider this. However, this might have observable effects
-        // on the app (i.e. "offline" status).
-        // ses.enableNetworkEmulation({ offline: true })
-
-        // register appropriate protocols
-        // see https://www.electronjs.org/docs/latest/api/protocol
-        ses.protocol.handle('webxdc', (...args) => {
-          return webxdcProtocolHandler(this.rpc, ...args)
-        })
-        if (
-          DesktopSettings.state.enableOnDemandLocationStreaming &&
-          internetAccess
-        ) {
-          ses.protocol.handle('https', req =>
-            webRequestHandler(accountId, this.rpc, req)
-          )
         }
+
+        return isAllowed
       }
-      return partition
+
+      ses.setPermissionCheckHandler((_wc, permission) => {
+        return permission_handler(permission)
+      })
+      ses.setPermissionRequestHandler((_wc, permission, callback) => {
+        callback(permission_handler(permission))
+      })
+
+      // Thanks to the fact that we specify `host-resolver-rules`,
+      // no connection attempt to the proxy should occur at all,
+      // at least as of now.
+      // See https://www.chromium.org/developers/design-documents/network-stack/socks-proxy/ :
+      // > The "EXCLUDE" clause make an exception for "myproxy",
+      // > because otherwise Chrome would be unable to resolve
+      // > the address of the SOCKS proxy server itself,
+      // > and all requests would necessarily fail
+      // > with PROXY_CONNECTION_FAILED.
+      //
+      // However, let's still use our dummy TCP listener, just in case.
+      await ses.setProxy({
+        mode: 'fixed_servers',
+        proxyRules: await getDummyProxyUrl(),
+      })
+      await ses.closeAllConnections()
+
+      ses.webRequest.onBeforeRequest(
+        {
+          urls: ['<all_urls>'],
+        },
+        (details, cb) => {
+          let cancelRequest = true
+          if (details.url.startsWith('webxdc://')) {
+            cancelRequest = false
+          } else if (details.url.startsWith('devtools://')) {
+            // devtools can only be open at all if their risk was confirmed
+            cancelRequest = !Object.values(open_apps).some(
+              app => app.devToolsConfirmed
+            )
+          } else if (details.url.startsWith('https://')) {
+            cancelRequest = !internetAccess
+          }
+          cb({ cancel: cancelRequest })
+        }
+      )
+
+      // TODO also consider this. However, this might have observable effects
+      // on the app (i.e. "offline" status).
+      // ses.enableNetworkEmulation({ offline: true })
+
+      // register appropriate protocols
+      // see https://www.electronjs.org/docs/latest/api/protocol
+      ses.protocol.handle('webxdc', (...args) => {
+        return webxdcProtocolHandler(this.rpc, ...args)
+      })
+      if (
+        DesktopSettings.state.enableOnDemandLocationStreaming &&
+        internetAccess
+      ) {
+        ses.protocol.handle('https', req =>
+          webRequestHandler(accountId, this.rpc, req)
+        )
+      }
     }
 
     /**
@@ -288,9 +308,7 @@ export default class DCWebxdc {
       const { webxdcInfo, chatName, accountId, href } = p
 
       const loadURL = (webxdcWindow: BrowserWindow, url: string) => {
-        webxdcWindow.webContents.loadURL(url, {
-          extraHeaders: 'Content-Security-Policy: ' + CSP,
-        })
+        webxdcWindow.webContents.loadURL(url)
       }
 
       let fullHref: string | undefined = undefined
@@ -300,8 +318,22 @@ export default class DCWebxdc {
         // href is user provided content, so we want to be sure it's relative
         // relative href needs a base to construct URL
         const url = new URL(href, 'http://dummy')
-        const relativeUrl = url.pathname + url.search + url.hash
-        fullHref = appURL + relativeUrl
+
+        const finalUrl = new URL(appURL)
+        finalUrl.pathname = url.pathname
+        finalUrl.search = url.search
+        finalUrl.hash = url.hash
+        // Should never happen, but assert.
+        if (
+          !finalUrl.toString().startsWith(appURL) ||
+          finalUrl.protocol + '//' + finalUrl.host !== appURL
+        ) {
+          throw new Error(
+            `refusing to open WebXDC "${appURL}" with href "${href}": resulting URL is not formatted as expected: "${finalUrl.toString()}"`
+          )
+        }
+
+        fullHref = finalUrl.toString()
       }
       const alreadyOpenApp = open_apps[appId]
       if (alreadyOpenApp) {
@@ -326,10 +358,20 @@ export default class DCWebxdc {
       // TODO intercept / deny network access - CSP should probably be disabled for testing
 
       // used by BrowserWindow
-      const partition = await createSessionIfNotExists(
+      const partition = partitionKeyFromAccountId(
         accountId,
         webxdcInfo['internetAccess']
       )
+      if (existing_sessions[partition] == undefined) {
+        existing_sessions[partition] = createSession(
+          accountId,
+          partition,
+          webxdcInfo['internetAccess']
+        )
+      }
+      // Even if the session already exists,
+      // make sure to `await` its initialization.
+      await (existing_sessions[partition] satisfies Promise<void>)
 
       const webxdcWindow = new BrowserWindow({
         webPreferences: {
@@ -406,7 +448,9 @@ export default class DCWebxdc {
         msgId: msg_id,
         internet_access: webxdcInfo['internetAccess'],
         selfAddr: webxdcInfo.selfAddr || 'unknown@unknown',
-        displayName: p.displayname || tx('unnamed'),
+        // Do not use a translated `'unnamed'`
+        // so as to not unintentionally leak the user's locale.
+        displayName: p.displayname || 'Unnamed',
         sendUpdateInterval: webxdcInfo.sendUpdateInterval,
         sendUpdateMaxSize: webxdcInfo.sendUpdateMaxSize,
         isAppSender: webxdcInfo.isAppSender,
@@ -563,6 +607,75 @@ export default class DCWebxdc {
         saveBounds()
       })
 
+      // Listening on the whole window is not required,
+      // because the WebXDC API is only exposed on the main frame,
+      // we haven't set `nodeIntegrationInSubFrames: true`
+      const ipc = webxdcWindow.webContents.mainFrame.ipc
+
+      ipc.handle('webxdc.exitFullscreen', async _event => {
+        // On Linux Electron hides the menu bar if we call
+        // `setFullScreen(false)` and we're not already in full-screen,
+        // so let's check for this.
+        if (webxdcWindow.isFullScreen()) {
+          webxdcWindow.setFullScreen(false)
+        }
+      })
+
+      ipc.handle('webxdc.getAllUpdates', async (_event, serial = 0) => {
+        return await this.rpc.getWebxdcStatusUpdates(accountId, msg_id, serial)
+      })
+
+      ipc.handle('webxdc.sendUpdate', async (_event, update) => {
+        try {
+          return await this.rpc.sendWebxdcStatusUpdate(
+            accountId,
+            msg_id,
+            update,
+            ''
+          )
+        } catch (error) {
+          log.error('webxdc.sendUpdate failed:', error)
+          throw error
+        }
+      })
+
+      ipc.handle(
+        'webxdc.sendRealtimeData',
+        async (_event, update: number[]) => {
+          try {
+            return await this.rpc.sendWebxdcRealtimeData(
+              accountId,
+              msg_id,
+              update
+            )
+          } catch (error) {
+            log.error('webxdc.sendWebxdcRealtimeData failed:', error)
+            throw error
+          }
+        }
+      )
+
+      ipc.handle('webxdc.sendRealtimeAdvertisement', async _event => {
+        await this.rpc.sendWebxdcRealtimeAdvertisement(accountId, msg_id)
+      })
+
+      ipc.handle('webxdc.leaveRealtimeChannel', async _event => {
+        this.rpc.leaveWebxdcRealtime(accountId, msg_id)
+      })
+
+      ipc.handle(
+        'webxdc.sendToChat',
+        (
+          _event,
+          file: { file_name: string; file_content: string } | null,
+          text: string | null
+        ) => {
+          // forward to main window
+          send('webxdc.sendToChat', file, text, accountId)
+          main_window?.focus()
+        }
+      )
+
       loadURL(webxdcWindow, fullHref ?? appURL + '/index.html')
 
       let denyPreventUnload = false
@@ -655,161 +768,16 @@ export default class DCWebxdc {
       webxdcWindow.on('page-title-updated', ev => {
         ev.preventDefault()
       })
-
-      const loggedPermissionRequests = new Set<string>()
-
-      const permission_handler = (permission: string) => {
-        const isAllowed: boolean = ALLOWED_PERMISSIONS.includes(permission)
-
-        // Prevent webxdcs from spamming the log
-        if (!loggedPermissionRequests.has(permission)) {
-          loggedPermissionRequests.add(permission)
-          if (isAllowed) {
-            log.info(
-              `ALLOWED permission '${permission}' to webxdc '${webxdcInfo.name}'`
-            )
-          } else {
-            log.info(
-              `DENIED permission '${permission}' to webxdc '${webxdcInfo.name}'. If you think that's a bug and you need that permission, then please open an issue on github.`
-            )
-          }
-        }
-
-        return isAllowed
-      }
-
-      webxdcWindow.webContents.session.setPermissionCheckHandler(
-        (_wc, permission) => {
-          return permission_handler(permission)
-        }
-      )
-      webxdcWindow.webContents.session.setPermissionRequestHandler(
-        (_wc, permission, callback) => {
-          callback(permission_handler(permission))
-        }
-      )
     }
 
     // actual webxdc instances
-    ipcMain.handle('open-webxdc', openWebxdc)
+    mainWindowIpc.handle('open-webxdc', openWebxdc)
 
-    ipcMain.handle('webxdc.exitFullscreen', async event => {
-      const app = lookupAppFromEvent(event)
-      // On Linux Electron hides the menu bar if we call
-      // `setFullScreen(false)` and we're not already in full-screen,
-      // so let's check for this.
-      if (app && app.win.isFullScreen()) {
-        app.win.setFullScreen(false)
-      }
-    })
-
-    ipcMain.handle('webxdc.getAllUpdates', async (event, serial = 0) => {
-      const app = lookupAppFromEvent(event)
-      if (!app) {
-        log.error(
-          'webxdc.getAllUpdates failed, app not found in list of open ones'
-        )
-        return []
-      }
-
-      return await this.rpc.getWebxdcStatusUpdates(
-        app.accountId,
-        app.msgId,
-        serial
-      )
-    })
-
-    ipcMain.handle('webxdc.sendUpdate', async (event, update) => {
-      const app = lookupAppFromEvent(event)
-      if (!app) {
-        log.error(
-          'webxdc.sendUpdate failed, app not found in list of open ones'
-        )
-        return
-      }
-      try {
-        return await this.rpc.sendWebxdcStatusUpdate(
-          app.accountId,
-          app.msgId,
-          update,
-          ''
-        )
-      } catch (error) {
-        log.error('webxdc.sendUpdate failed:', error)
-        throw error
-      }
-    })
-
-    ipcMain.handle(
-      'webxdc.sendRealtimeData',
-      async (event, update: number[]) => {
-        const app = lookupAppFromEvent(event)
-        if (!app) {
-          log.error(
-            'webxdc.sendRealtimeData failed, app not found in list of open ones'
-          )
-          return
-        }
-        try {
-          return await this.rpc.sendWebxdcRealtimeData(
-            app.accountId,
-            app.msgId,
-            update
-          )
-        } catch (error) {
-          log.error('webxdc.sendWebxdcRealtimeData failed:', error)
-          throw error
-        }
-      }
-    )
-
-    ipcMain.handle('webxdc.sendRealtimeAdvertisement', async event => {
-      const app = lookupAppFromEvent(event)
-      if (!app) {
-        log.error(
-          'webxdc.sendRealtimeAdvertisement failed, app not found in list of open ones'
-        )
-        return
-      }
-      await this.rpc.sendWebxdcRealtimeAdvertisement(app.accountId, app.msgId)
-    })
-
-    ipcMain.handle('webxdc.leaveRealtimeChannel', async event => {
-      const app = lookupAppFromEvent(event)
-      if (!app) {
-        log.error(
-          'webxdc.leaveRealtimeChannel, app not found in list of open ones'
-        )
-        return
-      }
-      this.rpc.leaveWebxdcRealtime(app.accountId, app.msgId)
-    })
-
-    ipcMain.handle(
-      'webxdc.sendToChat',
-      (
-        event,
-        file: { file_name: string; file_content: string } | null,
-        text: string | null
-      ) => {
-        const app = lookupAppFromEvent(event)
-        if (!app) {
-          log.error(
-            'webxdc.sendToChat failed, app not found in list of open ones'
-          )
-          return
-        }
-        // forward to main window
-        send('webxdc.sendToChat', file, text, app.accountId)
-        main_window?.focus()
-      }
-    )
-
-    ipcMain.handle('close-all-webxdc', () => {
+    mainWindowIpc.handle('close-all-webxdc', () => {
       this._closeAll()
     })
 
-    ipcMain.handle(
+    mainWindowIpc.handle(
       'webxdc:status-update',
       (_ev, accountId: number, instanceId: number) => {
         const instance = open_apps[`${accountId}.${instanceId}`]
@@ -819,7 +787,7 @@ export default class DCWebxdc {
       }
     )
 
-    ipcMain.handle(
+    mainWindowIpc.handle(
       'webxdc:realtime-data',
       async (_ev, accountId: number, instanceId: number, payload: number[]) => {
         const instance = open_apps[`${accountId}.${instanceId}`]
@@ -833,7 +801,7 @@ export default class DCWebxdc {
       }
     )
 
-    ipcMain.handle(
+    mainWindowIpc.handle(
       'webxdc:message-changed',
       async (_ev, accountId: number, instanceId: number) => {
         const instance = open_apps[`${accountId}.${instanceId}`]
@@ -848,7 +816,7 @@ export default class DCWebxdc {
       }
     )
 
-    ipcMain.handle(
+    mainWindowIpc.handle(
       'webxdc:instance-deleted',
       async (_ev, accountId: number, instanceId: number | null) => {
         if (instanceId !== null) {
@@ -858,13 +826,22 @@ export default class DCWebxdc {
       }
     )
 
-    ipcMain.handle(
+    mainWindowIpc.handle(
+      'delete_webxdc_account_data',
+      (_ev, accountId: number) => deleteWebxdcAccountData(accountId)
+    )
+
+    mainWindowIpc.handle(
       'open-maps-webxdc',
-      async (evt, accountId: number, chatId?: number) => {
-        let msgId = await this.rpc.initWebxdcIntegration(
-          accountId,
-          chatId ?? null
-        )
+      async (evt, accountId: number, chatId?: number, contactId?: number) => {
+        // the integration is stored in the account, so an outdated
+        // bundled maps.xdc has to be replaced explicitly
+        const hasNewMaps =
+          (await this.rpc.getConfig(accountId, MAPS_VERSION_CONFIG_KEY)) !==
+          String(BUNDLED_MAPS_VERSION)
+        let msgId = hasNewMaps
+          ? null
+          : await this.rpc.initWebxdcIntegration(accountId, chatId ?? null)
         if (!msgId) {
           // after packaging all files are in asar dir
           // core needs real path
@@ -876,6 +853,11 @@ export default class DCWebxdc {
           msgId = await this.rpc.initWebxdcIntegration(
             accountId,
             chatId ?? null
+          )
+          await this.rpc.setConfig(
+            accountId,
+            MAPS_VERSION_CONFIG_KEY,
+            String(BUNDLED_MAPS_VERSION)
           )
         }
         if (msgId) {
@@ -912,7 +894,10 @@ export default class DCWebxdc {
                 displayname: '',
                 chatName,
                 webxdcInfo,
-                href: '',
+                href:
+                  contactId !== undefined
+                    ? `index.html?contactId=${contactId}`
+                    : '',
               },
               // special behaviour for the map dc integration,
               // (in this case bigger landscape window)
@@ -925,11 +910,10 @@ export default class DCWebxdc {
   } // end of DeltaChatController constructor
 
   /**
-   * convenience accessor for rpc calls to access the RawClient
-   * of jsonrpcRemote of the injected DeltaChat Controller
+   * convenience accessor for rpc calls to access the RawClient of jsonrpcRemote
    */
   get rpc() {
-    return this.controller.jsonrpcRemote.rpc
+    return this.jsonrpcRemote.rpc
   }
 
   async getLastBounds(
@@ -1241,15 +1225,6 @@ async function webxdcProtocolHandler(
   }
 }
 
-function lookupAppFromEvent(event: IpcMainInvokeEvent): AppInstance | null {
-  for (const app of Object.values(open_apps)) {
-    if (app.win.webContents === event.sender) {
-      return app
-    }
-  }
-  return null
-}
-
 function makeTitle(webxdcInfo: T.WebxdcMessageInfo, chatName: string): string {
   return `${
     webxdcInfo.document ? truncateText(webxdcInfo.document, 32) + ' - ' : ''
@@ -1310,7 +1285,7 @@ function adjustSize(size: Size): Size {
   }
 }
 
-ipcMain.handle('delete_webxdc_account_data', async (_ev, accountId: number) => {
+async function deleteWebxdcAccountData(accountId: number) {
   // we can not delete the directory as it might still be used and that would be a problem on windows
   // so the second next best thing we can do is telling electron to clear the data, even though it won't delete everything
   async function clearData(session: Electron.Session) {
@@ -1332,4 +1307,4 @@ ipcMain.handle('delete_webxdc_account_data', async (_ev, accountId: number) => {
       log.error('failed to clear webxdc session data', error)
     }
   }
-})
+}

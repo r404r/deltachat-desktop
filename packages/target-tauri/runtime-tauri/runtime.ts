@@ -443,6 +443,11 @@ class TauriRuntime implements Runtime {
   async downloadFile(pathToSource: string, filename: string): Promise<void> {
     await invoke('download_file', { pathToSource, filename })
   }
+  async downloadFiles(
+    files: Array<{ pathToSource: string; filename: string }>
+  ): Promise<void> {
+    await invoke('download_files', { files })
+  }
   transformBlobURL(blob_path: string): string {
     const matches = blob_path.match(/.*(:?\\|\/)(.+?)\1dc.db-blobs\1(.*)/)
     // this.log.info({ transformBlobURL: blob_path, matches })
@@ -504,7 +509,11 @@ class TauriRuntime implements Runtime {
     // look there if some path is not implemented
     return invoke('get_app_path', { name })
   }
-  openMapsWebxdc(_accountId: number, _chatId?: number): void {
+  openMapsWebxdc(
+    _accountId: number,
+    _chatId?: number,
+    _contactId?: number
+  ): void {
     throw new Error('Method not implemented.22')
   }
   async openPath(path: string): Promise<string> {

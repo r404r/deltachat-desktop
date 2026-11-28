@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { BackendRemote, onDCEvent } from '../../../backend-com'
-import { T } from '@deltachat/jsonrpc-client'
+import { C, T } from '@deltachat/jsonrpc-client'
 import { selectedAccountId } from '../../../ScreenController'
 
 import styles from './styles.module.scss'
@@ -51,13 +51,15 @@ export function BasicMessageInfo(props: BasicMessageInfoProps) {
   const sentTimestamp = moment(message.timestamp * 1000)
   const sentFormatted = sentTimestamp.format('lll')
 
-  // Format received timestamp
-  const receivedTimestamp = message.receivedTimestamp
-    ? moment(message.receivedTimestamp * 1000)
-    : null
-  const receivedFormatted = receivedTimestamp
-    ? receivedTimestamp.format('lll')
-    : null
+  // Own messages sent from another device also have a receivedTimestamp,
+  // so we check fromId to hide the row for outgoing messages.
+  // For webxdc, receivedTimestamp is the time of the last status update.
+  const receivedFormatted =
+    message.receivedTimestamp &&
+    (message.fromId !== C.DC_CONTACT_ID_SELF || message.viewType === 'Webxdc')
+      ? // Format received timestamp
+        moment(message.receivedTimestamp * 1000).format('lll')
+      : null
 
   return (
     <div className={styles.formattedMessageInfo}>
@@ -70,7 +72,9 @@ export function BasicMessageInfo(props: BasicMessageInfoProps) {
       {receivedFormatted && (
         <div className={styles.infoRow}>
           <span className={styles.infoLabel}>
-            {tx('message_detail_received_desktop')}
+            {message.viewType === 'Webxdc'
+              ? tx('last_updated')
+              : tx('message_detail_received_desktop')}
           </span>
           <span className={styles.infoValue}>{receivedFormatted}</span>
         </div>

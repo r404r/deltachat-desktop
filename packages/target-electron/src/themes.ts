@@ -1,12 +1,13 @@
 import { existsSync, watchFile } from 'fs'
 import { readFile, readdir } from 'fs/promises'
 import { join, basename } from 'path'
-import { app as rawApp, ipcMain, nativeTheme } from 'electron'
+import { app as rawApp, nativeTheme } from 'electron'
 
 import { getCustomThemesPath, htmlDistDir } from './application-constants.js'
 import { ExtendedAppMainProcess } from './types.js'
 import * as mainWindow from './windows/main.js'
 import { getLogger } from '@deltachat-desktop/shared/logger.js'
+import { appName } from '@deltachat-desktop/shared/constants.js'
 import { DesktopSettings } from './desktop_settings.js'
 
 import { Theme } from '@deltachat-desktop/shared/shared-types.js'
@@ -113,6 +114,32 @@ export function resolveThemeAddress(address: string): string {
   }
 }
 
+/**
+ * Make the UI that Electron or the OS renders (menus, title bar, scrollbars,
+ * `prefers-color-scheme`) follow the active Delta Chat theme instead of
+ * the system theme. On Linux the menu bar is not affected, because Electron
+ * takes its colors from the GTK theme.
+ */
+export async function applyNativeThemeSource(theme_address: string) {
+  if (theme_address === 'system') {
+    nativeTheme.themeSource = 'system'
+    return
+  }
+  try {
+    const themedata = await readFile(
+      resolveThemeAddress(theme_address),
+      'utf-8'
+    )
+    const darkOrLight = /--themeDarkOrLight:\s*(dark|light)/.exec(
+      themedata
+    )?.[1] as 'dark' | 'light' | undefined
+    nativeTheme.themeSource = darkOrLight ?? 'system'
+  } catch (error) {
+    log.error('failed to determine native theme source', error)
+    nativeTheme.themeSource = 'system'
+  }
+}
+
 export function acceptThemeCLI() {
   if (app.rc['theme']) {
     log.info(`trying to load theme from '${app.rc['theme']}'`)
@@ -123,7 +150,7 @@ export function acceptThemeCLI() {
       throw new Error(
         `THEME "${app.rc['theme']}" NOT FOUND,
 this is fatal because the user specified it via cli argument.
-If you did not specify this, ask the person which installed deltachat for you to remove the cli argument again.
+If you did not specify this, ask the person which installed ${appName} for you to remove the cli argument again.
 
 If they are not available find the shortcut/.desktop file yourself and edit it to not contain the "--theme" argument.
 Using --theme is for developers and theme creators ONLY and should not be used by normal users
@@ -147,16 +174,19 @@ If you have question or need help, feel free to ask in our forum https://support
   nativeTheme.on('updated', () => {
     mainWindow.send('theme-update')
   })
+  applyNativeThemeSource(DesktopSettings.state.activeTheme)
 }
 
-ipcMain.handle('themes.getActiveTheme', async () => {
-  try {
-    log.debug('theme', DesktopSettings.state.activeTheme)
-    return await loadTheme(DesktopSettings.state.activeTheme)
-  } catch (error) {
-    log.error('loading theme failed:', error)
-    return null
-  }
-})
+export function initIpc(ipc: Electron.IpcMain) {
+  ipc.handle('themes.getActiveTheme', async () => {
+    try {
+      log.debug('theme', DesktopSettings.state.activeTheme)
+      return await loadTheme(DesktopSettings.state.activeTheme)
+    } catch (error) {
+      log.error('loading theme failed:', error)
+      return null
+    }
+  })
 
-ipcMain.handle('themes.getAvailableThemes', getAvailableThemes)
+  ipc.handle('themes.getAvailableThemes', getAvailableThemes)
+}

@@ -1,3 +1,4 @@
+import { C } from '@deltachat/jsonrpc-client'
 import { BackendRemote } from '../backend-com'
 import { unknownErrorToString } from '@deltachat-desktop/shared/unknownErrorToString'
 import { getLogger } from '@deltachat-desktop/shared/logger'
@@ -61,13 +62,17 @@ export interface KeyOperationResult {
  *
  * If `checkQr` does not yield a fingerprint (e.g. unexpected QR kind), fall
  * back to a regex parse of the QR URI as a best-effort.
+ *
+ * The address is the self contact's address. Core 2.69 removed the
+ * `configured_addr` config key (c1d367cad); `getConfig` now throws
+ * `unknown key "configured_addr"`.
  */
 export async function getAccountKeyInfo(
   accountId: number
 ): Promise<AccountKeyInfo> {
   const [qr, address] = await Promise.all([
     BackendRemote.rpc.getChatSecurejoinQrCode(accountId, null),
-    BackendRemote.rpc.getConfig(accountId, 'configured_addr'),
+    readSelfAddress(accountId),
   ])
 
   let fingerprint = ''
@@ -114,15 +119,30 @@ export async function getContactKeyInfo(
   accountId: number,
   contactId: number
 ): Promise<ContactKeyInfo> {
-  const [contact, encryptionInfo] = await Promise.all([
+  const [contact, encryptionInfo, selfFingerprint] = await Promise.all([
     BackendRemote.rpc.getContact(accountId, contactId),
     BackendRemote.rpc.getContactEncryptionInfo(accountId, contactId),
+    // v2.69.0 encryption info no longer labels blocks with the address.
+    // Our own fingerprint (same path as the account-key screen) tells the
+    // parser which block belongs to the contact. A failure here must not
+    // hide the contact: v2.62.0 text can still be parsed from the address.
+    getAccountKeyInfo(accountId)
+      .then(info => info.fingerprint)
+      .catch(err => {
+        log.warn('getAccountKeyInfo failed while reading a contact key', err)
+        return ''
+      }),
   ])
   return {
     contactId,
     displayName: contact.displayName,
     address: contact.address,
-    fingerprint: parseFingerprintFromInfo(encryptionInfo, contact.address),
+    fingerprint: parseFingerprintFromInfo(
+      encryptionInfo,
+      contact.address,
+      selfFingerprint,
+      contact.displayName
+    ),
     isEncrypted: contact.e2eeAvail,
     encryptionInfo,
   }
@@ -205,6 +225,25 @@ export async function exportSelfSecretKey(
 }
 
 // -- Helpers --
+
+/**
+ * Account address for the key screen.
+ *
+ * `getContact` on the self id can fail before the account is configured.
+ * Return `''` so the fingerprint from the setup QR still renders.
+ */
+async function readSelfAddress(accountId: number): Promise<string> {
+  try {
+    const selfContact = await BackendRemote.rpc.getContact(
+      accountId,
+      C.DC_CONTACT_ID_SELF
+    )
+    return selfContact.address ?? ''
+  } catch (err) {
+    log.warn('getContact(DC_CONTACT_ID_SELF) failed', err)
+    return ''
+  }
+}
 
 /**
  * Parse fingerprint from an OPENPGP4FPR QR URI.

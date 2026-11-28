@@ -37,6 +37,14 @@ build['appId'] = 'chat.delta.desktop.electron'
 // see https://github.com/deltachat/deltachat-desktop/issues/6505
 let appName = 'deltachat-desktop'
 
+// `productName` ("DeltaChat") must stay without a space: electron-builder and
+// electron derive file names, install paths (e.g. `/opt/DeltaChat`) and the
+// `userData` dir (which holds the webxdc partitions) from it, and changing
+// those would break existing installations. So we only override the
+// user-facing names with this one.
+// see https://github.com/deltachat/deltachat-desktop/issues/6846
+let displayName = 'Delta Chat'
+
 build['extraMetadata'] = {
   //@ts-ignore
   name: appName,
@@ -49,6 +57,7 @@ if (previewBuild) {
   build.extraMetadata.name = appName
   //@ts-ignore
   build.extraMetadata.productName = 'DeltaChat-DevBuild'
+  displayName = 'Delta Chat DevBuild'
   const p = JSON.parse(
     readFileSync(join(__dirname, '../package.json'), { encoding: 'utf-8' })
   )
@@ -111,6 +120,9 @@ build['mac'] = {
   entitlements: 'build/entitlements.mac.plist',
   entitlementsInherit: 'build/entitlements.mac.plist',
   extendInfo: {
+    // Don't override `CFBundleName`: electron resolves the helper apps with it,
+    // and electron-builder names them after `productName`.
+    CFBundleDisplayName: displayName,
     NSCameraUsageDescription: 'For scanning qr codes.',
     NSMicrophoneUsageDescription: 'For recording voice messages',
     ITSAppUsesNonExemptEncryption: false,
@@ -169,9 +181,12 @@ build['dmg'] = {
 }
 build['linux'] = {
   target: ['AppImage', 'deb'],
-  category: 'Communication;Chat;InstantMessaging;',
+  // freedesktop menu spec
+  // https://specifications.freedesktop.org/menu/latest/category-registry.html
+  category: 'Network;Chat;InstantMessaging;',
   desktop: {
     entry: {
+      Name: displayName,
       Comment: 'Decentralized Private Messenger (https://delta.chat)',
       Keywords: 'delta chat;chat;deltachat;messaging;messenger;privacy',
       // must match the app_id electron derives from `desktopName`.
@@ -183,6 +198,9 @@ build['linux'] = {
   },
   files: [...files, PREBUILD_FILTERS.NOT_MAC, PREBUILD_FILTERS.NOT_WINDOWS],
   icon: 'build/icon.icns', // electron builder gets the icon out of the mac icon archive
+  // first line of the deb Description field, shown by apt and package managers;
+  // without it that line is empty
+  synopsis: 'Decentralized Private Messenger',
   description: 'Decentralized Private Messenger (https://delta.chat)',
 }
 
@@ -198,6 +216,8 @@ build['toolsets'] = {
 
 build['deb'] = {
   packageName: previewBuild ? 'deltachat-desktop-preview' : 'deltachat-desktop',
+  // Debian section
+  packageCategory: 'net',
   depends: [
     'libasound2',
     'libgtk-3-0',
@@ -283,6 +303,7 @@ build['appx'] = {
   publisher: 'CN=C13753E5-D590-467C-9FCA-6799E1A5EC1E',
   publisherDisplayName: 'merlinux',
   identityName: 'merlinux.DeltaChat',
+  displayName,
   languages,
   artifactName: '${productName}-${version}-Package.${arch}.${ext}',
   addAutoLaunchExtension: true,
@@ -292,6 +313,7 @@ build['appx'] = {
 build['nsis'] = {
   oneClick: false,
   allowToChangeInstallationDirectory: false,
+  shortcutName: displayName,
 }
 
 // module.exports = build

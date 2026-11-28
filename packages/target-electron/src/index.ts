@@ -3,7 +3,7 @@ console.time('init')
 
 import { existsSync, mkdirSync, Stats, watchFile } from 'fs'
 import fsPromises from 'fs/promises'
-import { app as rawApp, dialog, ipcMain, protocol, clipboard } from 'electron'
+import { app as rawApp, dialog, protocol, clipboard } from 'electron'
 import { BrowserWindow } from 'electron/main'
 import rc from './rc.js'
 import contextMenu from './electron-context-menu.js'
@@ -26,12 +26,17 @@ rawApp.commandLine.appendSwitch('host-resolver-rules', hostRules)
 // but specifying `host-resolver-rules` appears to be enough based on our tests.
 // rawApp.commandLine.appendSwitch('host-rules', hostRules)
 
-rawApp.commandLine.appendSwitch('disable-features', 'IsolateSandboxedIframes')
-
-rawApp.commandLine.appendSwitch(
-  'enable-features',
-  'WebRtcPipeWireCamera,WebRtcPipeWireScreenCapturer'
-)
+// Opt-in, because accessing the camera through the xdg-desktop-portal
+// makes `getUserMedia()` hang on some setups, see
+// https://github.com/deltachat/deltachat-desktop/issues/6819.
+// It is needed on systems where the camera is only usable through PipeWire
+// (e.g. libcamera-based phones like Mobian).
+if (rc['pipewire-camera']) {
+  rawApp.commandLine.appendSwitch(
+    'enable-features',
+    'WebRtcPipeWireCamera,WebRtcPipeWireScreenCapturer'
+  )
+}
 
 if (rc['version'] === true || rc['v'] === true) {
   // eslint-disable-next-line no-console
@@ -126,7 +131,7 @@ import { getLogger, setLogHandler } from '@deltachat-desktop/shared/logger.js'
 const log = getLogger('main/index')
 setLogHandler(logHandler.log, rc)
 log.info(
-  `Deltachat Version ${BuildInfo.VERSION} ${BuildInfo.GIT_REF} ${BuildInfo.BUILD_TIMESTAMP}`
+  `${appName} Version ${BuildInfo.VERSION} ${BuildInfo.GIT_REF} ${BuildInfo.BUILD_TIMESTAMP}`
 )
 process.on('exit', logHandler.end)
 
@@ -160,7 +165,6 @@ import { DesktopSettings } from './desktop_settings.js'
 import * as mainWindow from './windows/main.js'
 import { ExtendedAppMainProcess } from './types.js'
 import { updateTrayIcon, hideDeltaChat, showDeltaChat } from './tray.js'
-import './notifications.js'
 import { acceptThemeCLI } from './themes.js'
 import {
   WEBXDC_PARTITION_PREFIX,
@@ -265,7 +269,7 @@ async function onReady([_appReady, _loadedState, _appx, _webxdc_cleanup]: [
   const legacyAccountData = await findLegacyAccountData(getAccountsPath())
   if (legacyAccountData) {
     const { path: legacyPath, moveTo } = legacyAccountData
-    const message = `Your profiles were created by a very old version of Delta Chat (before 1.22) and cannot be opened by this version.
+    const message = `Your profiles were created by a very old version of ${appName} (before 1.22) and cannot be opened by this version.
 
   To keep them:
      1. Quit now
@@ -307,14 +311,21 @@ async function onReady([_appReady, _loadedState, _appx, _webxdc_cleanup]: [
     }
   }
 
-  const cwd = getAccountsPath()
-  log.info(`cwd ${cwd}`)
-  ipc_shutdown_function = await ipc.init(cwd, logHandler)
-
-  mainWindow.init({
+  const { mainWindow: mainWindowWindow, loadMainWindow } = mainWindow.init({
     hidden: app.rc['minimized'],
     hideMenuBar: DesktopSettings.state.hideMenuBar,
   })
+
+  const cwd = getAccountsPath()
+  log.info(`cwd ${cwd}`)
+  ipc_shutdown_function = ipc.init(
+    mainWindowWindow.webContents.mainFrame.ipc,
+    cwd,
+    logHandler
+  )
+
+  loadMainWindow()
+
   initMenu(logHandler)
 
   if (rc.devmode) {
@@ -443,6 +454,21 @@ app.on('web-contents-created', (_ev, contents) => {
     let preventOpeningLinkClickDialogs = false
 
     const webxdcOpenUrl = async (url: string) => {
+      const win = BrowserWindow.fromWebContents(contents)
+      if (win == null) {
+        log.error(
+          'Failed to handle WebXDC link: WebContents is not associated with a Window'
+        )
+        return
+      }
+
+      if (!win.isFocused()) {
+        log.warn(
+          'WebXDC link click or navigation triggered while the window is not focused, ignoring'
+        )
+        return
+      }
+
       if (shouldHandleLinkInMainApp(url)) {
         // handle mailto in dc, without any prompt.
         // Note that such links can also lead to exfiltration,
@@ -465,7 +491,6 @@ app.on('web-contents-created', (_ev, contents) => {
       // e.g. with `executeJavaScriptInIsolatedWorld('confirm("open link?")')`.
       //
       // TODO fix: we should probably also disallow opening this dialog
-      // when the window is not focused, or otherwise
       // if there is no "user gesture" that caused the event.
       if (linkClickDialogIsOpen) {
         // This is important because otherwise a malicious app
@@ -502,14 +527,6 @@ app.on('web-contents-created', (_ev, contents) => {
         )
       }
 
-      const win = BrowserWindow.fromWebContents(contents)
-      if (win == null) {
-        log.error(
-          'Failed to handle WebXDC link: WebContents is not associated with a Window'
-        )
-        return
-      }
-
       // Note that this dialog will also be shown for internal `webxdc://` links
       // that the user Shift / Ctrl + clicked.
       // There is probably no need to have special handling for that
@@ -542,7 +559,7 @@ app.on('web-contents-created', (_ev, contents) => {
           userCancelledDialogAtLeastOnce = true
           return
         case 1: {
-          clipboard.writeText(asciiUrl)
+          await clipboard.writeText(asciiUrl)
           break
         }
         case 2: {
@@ -619,9 +636,5 @@ import { getLocaleDirectoryPath } from './getLocaleDirectory.js'
 import { join } from 'path'
 import { BuildInfo } from './get-build-info.js'
 import { arch, platform } from 'os'
+import { appName } from '@deltachat-desktop/shared/constants.js'
 openUrlsAndFilesFromArgv(process.argv)
-
-ipcMain.handle('restart_app', async _ev => {
-  app.relaunch()
-  app.quit()
-})

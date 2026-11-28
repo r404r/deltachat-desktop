@@ -1,4 +1,4 @@
-import { app as rawApp, ipcMain } from 'electron'
+import { app as rawApp } from 'electron'
 import {
   yerpc,
   BaseDeltaChat,
@@ -11,7 +11,6 @@ import { getRPCServerPath } from '@deltachat/stdio-rpc-server'
 import { getLogger } from '@deltachat-desktop/shared/logger.js'
 import * as mainWindow from '../windows/main.js'
 import { ExtendedAppMainProcess } from '../types.js'
-import DCWebxdc from './webxdc.js'
 import { DesktopSettings } from '../desktop_settings.js'
 import { StdioServer } from './stdio_server.js'
 import rc_config from '../rc.js'
@@ -39,7 +38,7 @@ export class JRPCDeltaChat extends BaseDeltaChat<ElectronMainTransport> {}
 /**
  * DeltaChatController
  *
- * - proxy for a deltachat instance
+ * - proxy for a Delta Chat instance
  * - sends events to renderer
  * - handles events from renderer
  */
@@ -48,43 +47,18 @@ export default class DeltaChatController {
    * Created and owned by ipc on the backend
    */
 
-  _inner_account_manager: StdioServer | null = null
-  get account_manager(): Readonly<StdioServer> {
-    if (!this._inner_account_manager) {
-      throw new Error('account manager is not defined (yet?)')
-    }
-    return this._inner_account_manager
-  }
-  /** for runtime info */
-  rpcServerPath?: string
+  account_manager: StdioServer
+  jsonrpcRemote: JRPCDeltaChat
 
-  constructor(public cwd: string) {}
-
-  _jsonrpcRemote: JRPCDeltaChat | null = null
-  get jsonrpcRemote(): Readonly<JRPCDeltaChat> {
-    if (!this._jsonrpcRemote) {
-      throw new Error('_jsonrpcRemote is not defined (yet?)')
-    }
-    return this._jsonrpcRemote
-  }
-
-  async init() {
+  constructor(
+    public cwd: string,
+    serverPath: string,
+    mainWindowIpc: Electron.BrowserWindow['webContents']['ipc']
+  ) {
     log.debug('Initiating DeltaChatNode')
-    const allowCustomServerPath = rc_config['allow-custom-rpc-server-path']
-    let serverPath = await getRPCServerPath({
-      // desktop should only use prebuilds normally
-      disableEnvPath: !allowCustomServerPath,
-      takeVersionFromPATH: allowCustomServerPath,
-    })
-    if (serverPath.includes('app.asar')) {
-      // probably inside of electron build
-      serverPath = serverPath.replace('app.asar', 'app.asar.unpacked')
-    }
-
-    this.rpcServerPath = serverPath
     log.info('using deltachat-rpc-server at', { serverPath })
 
-    this._inner_account_manager = new StdioServer(
+    this.account_manager = new StdioServer(
       response => {
         try {
           // The `main-` in the ID prefix signifies that this is a response
@@ -111,7 +85,7 @@ export default class DeltaChatController {
             if (isEventResponse(result[0])) {
               /** Handle {@linkcode RawClient.getNextEventBatch} */
               for (const event of result) {
-                handleEventResponse(event, this._jsonrpcRemote)
+                handleEventResponse(event, this.jsonrpcRemote)
               }
             }
           } catch (_error) {
@@ -133,11 +107,11 @@ export default class DeltaChatController {
       this.account_manager.send(JSON.stringify(message))
     })
 
-    ipcMain.on('json-rpc-request', (_ev, message) => {
+    mainWindowIpc.on('json-rpc-request', (_ev, message) => {
       this.account_manager.send(message)
     })
 
-    this._jsonrpcRemote = new JRPCDeltaChat(
+    this.jsonrpcRemote = new JRPCDeltaChat(
       mainProcessTransport,
       // Do NOT start calling `rpc.getNextEvent`.
       // Because there can be only one consumer of
@@ -151,8 +125,21 @@ export default class DeltaChatController {
       log.info('Started accounts io.')
     }
   }
+}
 
-  readonly webxdc = new DCWebxdc(this)
+export function getRPCServerPath2(): string {
+  const allowCustomServerPath = rc_config['allow-custom-rpc-server-path']
+  let serverPath = getRPCServerPath({
+    // desktop should only use prebuilds normally
+    disableEnvPath: !allowCustomServerPath,
+    takeVersionFromPATH: allowCustomServerPath,
+  })
+  if (serverPath.includes('app.asar')) {
+    // probably inside of electron build
+    serverPath = serverPath.replace('app.asar', 'app.asar.unpacked')
+  }
+
+  return serverPath
 }
 
 /**
@@ -167,7 +154,7 @@ function isEventResponse(
 
 function handleEventResponse(
   result: T.Event,
-  jsonrpcRemote_: DeltaChatController['_jsonrpcRemote']
+  jsonrpcRemote_: DeltaChatController['jsonrpcRemote']
 ): void {
   // A workaround.
   // Intercept the events that go to the renderer
@@ -181,26 +168,24 @@ function handleEventResponse(
   //
   // The code is copy-pasted from
   // https://github.com/chatmail/core/blob/df0c0c47bacabfb8dcb4a5ea5edd92dc0652e0b3/deltachat-jsonrpc/typescript/src/client.ts#L56-L70
-  if (jsonrpcRemote_) {
-    type JRPCDeltaChatWithPrivateExposed = {
-      [P in keyof typeof jsonrpcRemote_]: (typeof jsonrpcRemote_)[P]
-    } & {
-      contextEmitters: (typeof jsonrpcRemote_)['contextEmitters']
-    }
-    const jsonrpcRemote =
-      jsonrpcRemote_ as unknown as JRPCDeltaChatWithPrivateExposed
-    jsonrpcRemote.emit(
+  type JRPCDeltaChatWithPrivateExposed = {
+    [P in keyof typeof jsonrpcRemote_]: (typeof jsonrpcRemote_)[P]
+  } & {
+    contextEmitters: (typeof jsonrpcRemote_)['contextEmitters']
+  }
+  const jsonrpcRemote =
+    jsonrpcRemote_ as unknown as JRPCDeltaChatWithPrivateExposed
+  jsonrpcRemote.emit(
+    result.event.kind,
+    ...([result.contextId, result.event] as any)
+  )
+  jsonrpcRemote.emit('ALL', result.contextId, result.event)
+  if (jsonrpcRemote.contextEmitters[result.contextId]) {
+    jsonrpcRemote.contextEmitters[result.contextId].emit(
       result.event.kind,
-      ...([result.contextId, result.event] as any)
+      result.event
     )
-    jsonrpcRemote.emit('ALL', result.contextId, result.event)
-    if (jsonrpcRemote.contextEmitters[result.contextId]) {
-      jsonrpcRemote.contextEmitters[result.contextId].emit(
-        result.event.kind,
-        result.event
-      )
-      jsonrpcRemote.contextEmitters[result.contextId].emit('ALL', result.event)
-    }
+    jsonrpcRemote.contextEmitters[result.contextId].emit('ALL', result.event)
   }
 
   const { event, contextId } = result

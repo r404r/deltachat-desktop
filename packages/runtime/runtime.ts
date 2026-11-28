@@ -98,6 +98,9 @@ export interface Runtime {
   openLink(link: `http:${string}` | `https:${string}`): void
   showOpenFileDialog(options: RuntimeOpenDialogOptions): Promise<string[]>
   downloadFile(pathToSource: string, filename: string): Promise<void>
+  downloadFiles(
+    files: Array<{ pathToSource: string; filename: string }>
+  ): Promise<void>
   transformBlobURL(blob: string): string
   transformStickerURL(sticker_path: string): string
   /** Moves a sticker file to the system trash. The path must be an absolute
@@ -112,7 +115,8 @@ export interface Runtime {
   writeClipboardText(text: string): Promise<void>
   writeClipboardImage(path: string): Promise<void>
   getAppPath(name: RuntimeAppPath): Promise<string>
-  openMapsWebxdc(accountId: number, chatId?: number): void
+  /** @param contactId focus the map on the last location of this contact */
+  openMapsWebxdc(accountId: number, chatId?: number, contactId?: number): void
   /** return value is error (this comes from electron: TODO convert to real error) */
   openPath(path: string): Promise<string>
   getConfigPath(): string // TODO: rename -> this is for app data directory, it should include the scheme - seems to be only used for bg path right now
@@ -157,9 +161,6 @@ export interface Runtime {
     startWithCameraEnabled: boolean
   }): Promise<void>
 
-  // control app
-  restartApp(): void
-
   // translations
   /**
    * @param locale when `undefined`, get the current locale.
@@ -200,7 +201,7 @@ export interface Runtime {
   /** Set drag listener to handle drag and drop events */
   setDropListener(onDrop: DropListener | null): void
   /** guard function that checks if it is a file from `onDragFileOut`, if so it denies the drop.
-   * It checks by checking if file path contains references to the deltachat bob dir,
+   * It checks by checking if file path contains references to the Delta Chat bob dir,
    */
   isDroppedFileFromOutside(file: string): boolean
 

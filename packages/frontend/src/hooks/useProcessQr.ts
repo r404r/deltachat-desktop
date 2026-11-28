@@ -89,10 +89,10 @@ const WITHDRAW_OR_REVIVE_CONFIGS: WithdrawOrReviveConfigs = {
 /**
  * Processes an unchecked string which was scanned from a QR code.
  *
- * If the string represents a valid DeltaChat URI-scheme, it initiatives
+ * If the string represents a valid Delta Chat URI-scheme, it initiatives
  * various secure join, instant onboarding or other actions based on it.
  *
- * See list of supported DeltaChat URI-schemes here:
+ * See list of supported Delta Chat URI-schemes here:
  * - https://github.com/deltachat/interface/blob/main/uri-schemes.md
  * - https://c.delta.chat/classdc__context__t.html#a34a865a52127ed2cc8c2f016f085086c
  */
@@ -202,7 +202,7 @@ export default function useProcessQR() {
       scanContext: SCAN_CONTEXT_TYPE,
       callback?: () => void
     ): Promise<void> => {
-      // Check if given string is a valid DeltaChat URI-Scheme and return
+      // Check if given string is a valid Delta Chat URI-Scheme and return
       // parsed object, otherwise show an error to the user
       let qr: T.Qr
       try {
@@ -339,15 +339,33 @@ export default function useProcessQR() {
        * so we might extract the QR code processing from this function
        */
       if (qr.kind === 'backup2') {
-        if (isLoggedIn) {
-          await openAlertDialog({
-            message: tx('need_to_be_logged_out'),
-          })
-        } else {
-          openDialog(ReceiveBackupProgressDialog, {
-            QrWithToken: url,
-          })
+        const userConfirmed = await openConfirmationDialog({
+          header: tx('multidevice_receiver_title'),
+          message:
+            tx('multidevice_receiver_scanning_ask') +
+            '\n\n' +
+            tx('multidevice_same_network_hint'),
+          confirmLabel: tx('perm_continue'),
+        })
+        if (!userConfirmed) {
+          return
         }
+
+        if (isLoggedIn) {
+          // `await` is important here, because `ReceiveBackupProgressDialog`
+          // depends on `window.__selectedAccountId`,
+          // which `__addAndSelectAccount` will set.
+          await window.__addAndSelectAccount()
+        }
+
+        // TODO handle cancel / error: delete the new account
+        // and select the original one?
+        // See `lastAccountBeforeAddingNewAccount`.
+        openDialog(ReceiveBackupProgressDialog, {
+          QrWithToken: url,
+        })
+        // Note that the callback here applies to the old account.
+        // As of writing it's only for closing dialogs, so this should be fine.
         return callback?.()
       }
 

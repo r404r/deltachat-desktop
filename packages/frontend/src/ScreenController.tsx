@@ -93,14 +93,6 @@ export default class ScreenController extends Component {
         BackendRemote.rpc
           .setConfig(accountId, 'disable_idle', null)
           .catch(() => log.error("failed to reset 'disable_idle' config key"))
-
-        // 2026-01-11: The `webxdc_realtime_enabled` setting was removed.
-        // Revert it to the default if it was changed in the past.
-        BackendRemote.rpc
-          .setConfig(accountId, 'webxdc_realtime_enabled', null)
-          .catch(() =>
-            log.error("failed to reset 'webxdc_realtime_enabled' config key")
-          )
       }
     })
   }
@@ -170,11 +162,13 @@ export default class ScreenController extends Component {
     // in `ChatContext`, one might think that it's not necessary
     // to explicitly `unselectChat()` here.
     // But apparently without this we still get `chatId` leaking between
-    // different `accountId`s, namely when loading recent app icons
-    // while rapidly switching accounts.
+    // different `accountId`s while rapidly switching accounts.
     // Maybe this has to do with us using `window.__selectedAccountId`
     // in some places and the `accountId` prop in others.
-    this.unselectChatRef.current?.()
+    this.unselectChatRef.current?.({
+      // Still, restore this chat the next time this account is selected.
+      keepStorage: true,
+    })
 
     const previousAccountId = this.selectedAccountId
 

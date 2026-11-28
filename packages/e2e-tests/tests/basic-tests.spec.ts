@@ -217,6 +217,7 @@ test('message menu items presence', async () => {
     'Reply',
     'Forward',
     'Save Message',
+    'Pin',
     'React',
     'Edit',
     'Copy Text',
@@ -268,6 +269,43 @@ test('React to a message', async () => {
 
   await page.getByRole('menuitemradio', { name: '❤️' }).click()
   await expect(chatList).not.toContainText('You reacted')
+})
+
+test('React to a saved message', async () => {
+  const userB = existingProfiles[1]
+  await selectChat(page, userB.name)
+  await page
+    .getByLabel('Messages')
+    .getByText('Hello')
+    .first()
+    .click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Save Message' }).click()
+
+  await selectChat(page, 'Saved Messages')
+  const savedMessage = page
+    .getByRole('list', { name: 'Messages' })
+    .getByRole('listitem')
+    .filter({ hasText: `Hello ${userB.name}!` })
+  await savedMessage.hover()
+  await expect(
+    savedMessage.getByRole('button', { name: 'Show in Chat' })
+  ).toBeVisible()
+  await savedMessage.getByRole('button', { name: 'React' }).click()
+  await page
+    .getByRole('menu', { name: 'React' })
+    .getByRole('menuitemradio', { name: '❤️' })
+    .click()
+  await expect(savedMessage).toContainText('❤️')
+
+  // other tests select the chat by filtering for userB.name,
+  // so "Saved Messages" must not show this message in its summary
+  await savedMessage.getByText('Hello').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Delete Message' }).click()
+  await page.getByTestId('delete_for_me').click()
+  await expect(savedMessage).toHaveCount(0)
+  await expect(
+    page.getByLabel('Chats').getByRole('tab', { name: 'Saved Messages' })
+  ).not.toContainText(userB.name)
 })
 
 /**
@@ -378,12 +416,6 @@ test('add app from picker to chat', async () => {
     .filter({ hasText: userB.name })
   await chatListItem.click()
 
-  // Check initial number of app icons (if any exist)
-  const initialAppIconsCount = await page
-    .getByTestId('last-used-apps')
-    .locator('img')
-    .count()
-
   await page.getByTestId('open-attachment-menu').click()
   await page.getByTestId('open-app-picker').click()
   const apps = page.locator('.styles_module_appPickerList button').first()
@@ -410,23 +442,6 @@ test('add app from picker to chat', async () => {
   await page.locator('button.send-button').click()
   const webxdcMessage = page.locator('.msg-body .webxdc')
   await expect(webxdcMessage).toContainText(appName)
-
-  // Check if the new app icon appears in the AppIcons component in the navbar
-  const appIconsContainer = page.getByTestId('last-used-apps')
-  await expect(appIconsContainer).toBeVisible()
-
-  // Check if the Calendar app icon is present in the navbar
-  const calendarAppIcon = appIconsContainer.locator(
-    'img[alt="' + appName + '"]'
-  )
-  await expect(calendarAppIcon).toBeVisible()
-
-  // Verify that the number of app icons has increased
-  const finalAppIconsCount = await page
-    .getByTestId('last-used-apps')
-    .locator('img')
-    .count()
-  expect(finalAppIconsCount).toBeGreaterThan(initialAppIconsCount)
 })
 
 test.describe('custom app picker URL', () => {
@@ -496,31 +511,13 @@ test.describe('custom app picker URL', () => {
   })
 })
 
-test('recent apps context menu', async () => {
-  const userB = existingProfiles[1]
-  await page
-    .locator('.chat-list .chat-list-item')
-    .filter({ hasText: userB.name })
-    .click()
-
-  await page
-    .getByTestId('last-used-apps')
-    .getByRole('button')
-    .first()
-    .click({ button: 'right' })
-
-  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText([
-    'Show in Chat',
-  ])
-
-  await page.keyboard.press('Escape')
-})
-
 test('focuses first visible item on arrow down key on input in create chat dialog', async () => {
   const userA = existingProfiles[0]
   await switchToProfile(page, userA.id)
   await page.locator('#new-chat-button').click()
   await page.locator('dialog *:focus').waitFor({ state: 'visible' })
+  // The input gets focused before the list below it is rendered.
+  await page.getByRole('button', { name: 'New Contact' }).waitFor()
   await page.locator('*:focus').press('ArrowDown')
 
   // check if moved the focus down

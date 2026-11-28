@@ -1,4 +1,6 @@
 use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use log::{info, warn};
@@ -158,5 +160,178 @@ pub(crate) async fn show_open_file_dialog(
     } else {
         info!("User aborted open dialog");
         Ok(vec![])
+    }
+}
+
+/// One entry of `Runtime.downloadFiles`. Field names match the camelCase
+/// objects the frontend already sends to Electron `saveFiles`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadFileItem {
+    path_to_source: String,
+    filename: String,
+}
+
+/// Export several attachments into one directory chosen by the user.
+///
+/// Mirrors Electron `saveFiles` (`packages/target-electron/src/ipc.ts`):
+/// one folder picker, basename-only destination names, and `name (n).ext`
+/// when the destination is already taken. Cancel and an empty list are
+/// successful no-ops. `pick_folder` is the same callback shape as
+/// `show_open_file_dialog`.
+#[tauri::command]
+pub(crate) async fn download_files(
+    app: AppHandle,
+    files: Vec<DownloadFileItem>,
+) -> Result<(), String> {
+    if files.is_empty() {
+        return Ok(());
+    }
+
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        let _ = (app, files);
+        return Err(
+            "opening folders is not supported by tauri on ios and android".to_owned(),
+        );
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<FilePath>>();
+
+        app.dialog().file().pick_folder(|path| {
+            if tx.send(path).is_err() {
+                warn!("download_files: receiver dropped");
+            }
+        });
+
+        let dir = rx
+            .await
+            .context("the sender dropped")
+            .map_err(|err| format!("{err:#}"))?;
+
+        let Some(dir) = dir else {
+            info!("User aborted save-files dialog");
+            return Ok(());
+        };
+        let dir = dir.into_path().map_err(|err| format!("{err:#}"))?;
+
+        for file in &files {
+            let filename = sanitize_download_filename(&file.filename);
+            copy_without_overwrite(&dir, &filename, Path::new(&file.path_to_source))?;
+        }
+        Ok(())
+    }
+}
+
+/// Keep only the final path segment, so a filename cannot escape `dir`.
+pub(crate) fn sanitize_download_filename(filename: &str) -> String {
+    let normalized = filename.trim().replace('\\', "/");
+    let base = Path::new(&normalized)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+        .trim();
+    if base.is_empty() || base == "." || base == ".." {
+        "file".to_owned()
+    } else {
+        base.to_owned()
+    }
+}
+
+/// `attempt == 0` keeps `filename`. Later attempts match Electron
+/// `path.parse`: `photo.jpg` → `photo (1).jpg`, `a.tar.gz` → `a.tar (1).gz`.
+pub(crate) fn download_destination_name(filename: &str, attempt: u32) -> String {
+    if attempt == 0 {
+        return filename.to_owned();
+    }
+    let path = Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(filename);
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if !stem.is_empty() => format!("{stem} ({attempt}).{ext}"),
+        _ => format!("{filename} ({attempt})"),
+    }
+}
+
+fn copy_exclusive(src: &Path, dest: &Path) -> std::io::Result<u64> {
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)?;
+    let mut input = fs::File::open(src)?;
+    std::io::copy(&mut input, &mut output)
+}
+
+fn copy_without_overwrite(dir: &Path, filename: &str, src: &Path) -> Result<(), String> {
+    for attempt in 0..1_000_000_000u32 {
+        let name = download_destination_name(filename, attempt);
+        let dest: PathBuf = dir.join(&name);
+        if !dest.starts_with(dir) {
+            return Err("refusing path outside destination directory".to_owned());
+        }
+        match copy_exclusive(src, &dest) {
+            Ok(_) => return Ok(()),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("{err:#}")),
+        }
+    }
+    Err("could not find an unoccupied name for file".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        copy_without_overwrite, download_destination_name, sanitize_download_filename,
+    };
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn sanitize_takes_basename_only() {
+        assert_eq!(sanitize_download_filename("a/b/c.txt"), "c.txt");
+        assert_eq!(
+            sanitize_download_filename("..\\..\\secret.txt"),
+            "secret.txt"
+        );
+        assert_eq!(sanitize_download_filename(".."), "file");
+        assert_eq!(sanitize_download_filename(""), "file");
+        assert_eq!(sanitize_download_filename("   "), "file");
+        assert_eq!(sanitize_download_filename("ok.png"), "ok.png");
+    }
+
+    #[test]
+    fn destination_name_matches_electron_save_files() {
+        assert_eq!(download_destination_name("photo.jpg", 0), "photo.jpg");
+        assert_eq!(download_destination_name("photo.jpg", 1), "photo (1).jpg");
+        assert_eq!(download_destination_name("photo.jpg", 2), "photo (2).jpg");
+        assert_eq!(download_destination_name("README", 1), "README (1)");
+        assert_eq!(
+            download_destination_name(".gitignore", 1),
+            ".gitignore (1)"
+        );
+        assert_eq!(download_destination_name("a.tar.gz", 1), "a.tar (1).gz");
+    }
+
+    #[test]
+    fn copy_skips_occupied_names() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("dc-download-files-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.bin");
+        fs::write(&src, b"hello").unwrap();
+        fs::write(dir.join("photo.jpg"), b"occupied").unwrap();
+
+        copy_without_overwrite(&dir, "photo.jpg", &src).unwrap();
+
+        assert_eq!(fs::read(dir.join("photo.jpg")).unwrap(), b"occupied");
+        assert_eq!(fs::read(dir.join("photo (1).jpg")).unwrap(), b"hello");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

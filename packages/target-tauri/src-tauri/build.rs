@@ -43,6 +43,7 @@ fn main() {
             "get_app_path",
             "get_clipboard_image_as_data_uri",
             "download_file",
+            "download_files",
             "show_open_file_dialog",
             "get_locale_data",
             "change_lang",

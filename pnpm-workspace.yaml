@@ -8,8 +8,8 @@ shellEmulator: true
 
 # Shorten node_modules/.pnpm/<module> dir names so Windows doesn't hit the
 # 260-char path limit (nsis packaging breaks on the long allowOnlyOneInstallerInstance.nsh
-# path). The `pnpm pack:patch-node-modules` script needs the stdio package folder
-# names unchanged; longest there is 49 chars, and 70 leaves headroom without truncating those.
+# path).
+# `pnpm pack:patch-node-modules` follows pnpm's links, so it works with any value.
 virtualStoreDirMaxLength: 70
 
 supportedArchitectures:
@@ -34,8 +34,8 @@ overrides:
 
 catalog:
   # deltachat specific
-  '@deltachat/jsonrpc-client': 2.62.0
-  '@deltachat/stdio-rpc-server': 2.62.0
+  '@deltachat/jsonrpc-client': 2.69.0
+  '@deltachat/stdio-rpc-server': 2.69.0
   '@webxdc/types': ^2.1.2
   '@deltachat/calls-webapp': 0.12.1-beta-debug
   mocha: ^11.7.5
@@ -68,3 +68,6 @@ minimumReleaseAgeExclude:
   - '@deltachat/stdio-rpc-server-win32-ia32'
   - '@deltachat/stdio-rpc-server-win32-x64'
   - '@deltachat/stdio-rpc-server'
+
+patchedDependencies:
+  react-filerobot-image-editor@5.0.0-beta.159: packages/frontend/patches/react-filerobot-image-editor@5.0.0-beta.159.patch

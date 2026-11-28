@@ -2,8 +2,8 @@ import { copyFile, writeFile, mkdir, rm, readFile } from 'fs/promises'
 import {
   app as rawApp,
   clipboard,
+  ClipboardItem,
   dialog,
-  ipcMain,
   nativeImage,
   shell,
   NativeImage,
@@ -20,7 +20,13 @@ import path, {
 } from 'path'
 import { inspect } from 'util'
 import { platform } from 'os'
-import { existsSync, copyFileSync, mkdirSync, linkSync } from 'fs'
+import {
+  default as fs,
+  existsSync,
+  copyFileSync,
+  mkdirSync,
+  linkSync,
+} from 'fs'
 import { versions } from 'process'
 import { fileURLToPath } from 'url'
 
@@ -45,8 +51,11 @@ import {
 import { set_has_unread, updateTrayIcon } from './tray.js'
 import { openHtmlEmailWindow } from './windows/html_email.js'
 import { refresh } from './menu.js'
+import { applyNativeThemeSource } from './themes.js'
 import { appx, mapPackagePath } from './isAppx.js'
-import DeltaChatController from './deltachat/controller.js'
+import DeltaChatController, {
+  getRPCServerPath2,
+} from './deltachat/controller.js'
 import { BuildInfo } from './get-build-info.js'
 import { updateContentProtectionOnAllActiveWindows } from './content-protection.js'
 import { MediaType, type Runtime } from '@deltachat-desktop/runtime-interface'
@@ -56,6 +65,16 @@ import {
   startOutgoingVideoCall,
   openIncomingVideoCallWindow,
 } from './windows/video-call.js'
+import {
+  initIpc as notificationsInitIpc,
+  onUnreadCountChanged as notificationsOnUnreadCountChanged,
+} from './notifications.js'
+import { initIpc as translationsInitIpc, tx } from './load-translations.js'
+import { initIpc as themesInitIpc } from './themes.js'
+import { appName } from '@deltachat-desktop/shared/constants.js'
+import DCWebxdc from './deltachat/webxdc.js'
+import { onFrontendReady } from './open_url.js'
+import { onInitialized } from './jsonrpcRemoteInitializedP.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -67,52 +86,58 @@ let dcController: typeof DeltaChatController.prototype
 export function getDCJsonrpcRemote() {
   return dcController.jsonrpcRemote
 }
-let onInitialized: (val: DeltaChatController['jsonrpcRemote']) => void
-export const DCJsonrpcRemoteInitializedP = new Promise<
-  DeltaChatController['jsonrpcRemote']
->(r => (onInitialized = r))
 
 /** returns shutdown function */
-export async function init(cwd: string, logHandler: LogHandler) {
-  dcController = new DeltaChatController(cwd)
+export function init(
+  mainWindowIpc: Electron.BrowserWindow['webContents']['ipc'],
+  cwd: string,
+  logHandler: LogHandler
+) {
+  let rpcServerPath: string | undefined
+  const ipc = mainWindowIpc
 
   try {
-    await dcController.init()
+    rpcServerPath = getRPCServerPath2()
+    dcController = new DeltaChatController(cwd, rpcServerPath, ipc)
   } catch (error) {
     log.critical(
-      "Fatal: The DeltaChat Module couldn't be loaded. Please check if all dependencies for deltachat-core are installed!",
+      `Fatal: The ${appName} Module couldn't be loaded. Please check if all dependencies for deltachat-core are installed!`,
       error,
-      dcController.rpcServerPath
+      rpcServerPath
     )
     // eslint-disable-next-line no-console
     console.error(
-      "Fatal: The DeltaChat Module couldn't be loaded. Please check if all dependencies for deltachat-core are installed!",
+      `Fatal: The ${appName} Module couldn't be loaded. Please check if all dependencies for deltachat-core are installed!`,
       error,
-      dcController.rpcServerPath
+      rpcServerPath
     )
 
     dialog.showErrorBox(
       'Fatal Error',
-      `The DeltaChat Module couldn't be loaded.
+      `The ${appName} Module couldn't be loaded.
   Please check if all dependencies for deltachat-core are installed!
   The Log file is located in this folder: ${getLogsPath()}\n
-  ${dcController.rpcServerPath}\n
+  ${rpcServerPath}\n
   ${error instanceof Error ? error.message : inspect(error, { depth: null })}`
     )
 
     rawApp.exit(1)
   }
 
-  ipcMain.once('ipcReady', _e => {
+  new DCWebxdc(dcController.jsonrpcRemote, ipc)
+
+  ipc.once('ipcReady', _e => {
     app.ipcReady = true
     app.emit('ipcReady')
   })
 
-  ipcMain.on('handleLogMessage', (_e, channel, level, stacktrace, ...args) =>
+  ipc.once('frontendReady', onFrontendReady)
+
+  ipc.on('handleLogMessage', (_e, channel, level, stacktrace, ...args) =>
     logHandler.log(channel, level, stacktrace, ...args)
   )
 
-  ipcMain.on('ondragstart', (event, filePath, realName) => {
+  ipc.on('ondragstart', (event, filePath, realName) => {
     let tmpFilePath = filePath
     let tmpDir: string | undefined
     if (realName && realName !== '') {
@@ -161,33 +186,33 @@ export async function init(cwd: string, logHandler: LogHandler) {
     }
   })
 
-  ipcMain.on('help', async (_ev, locale, anchor?: string) => {
+  ipc.on('help', async (_ev, locale, anchor?: string) => {
     await openHelpWindow(locale, anchor)
   })
 
-  ipcMain.on('reload-main-window', () => {
+  ipc.on('reload-main-window', () => {
     if (!mainWindow.window) {
       throw new Error('window does not exist, this should never happen')
     }
     mainWindow.window.webContents.reload()
   })
 
-  ipcMain.on('get-log-path', ev => {
+  ipc.on('get-log-path', ev => {
     ev.returnValue = logHandler.logFilePath()
   })
-  ipcMain.handle('read-current-log', async () => {
+  ipc.handle('read-current-log', async () => {
     return readFile(logHandler.logFilePath(), 'utf-8')
   })
 
-  ipcMain.on('get-config-path', ev => {
+  ipc.on('get-config-path', ev => {
     ev.returnValue = getConfigPath().split(sep).join(posix.sep)
   })
 
-  ipcMain.on('get-rc-config', ev => {
+  ipc.on('get-rc-config', ev => {
     ev.returnValue = app.rc
   })
 
-  ipcMain.on('get-runtime-info', ev => {
+  ipc.on('get-runtime-info', ev => {
     const info: RuntimeInfo = {
       isMac: platform() === 'darwin',
       isAppx: appx,
@@ -197,7 +222,7 @@ export async function init(cwd: string, logHandler: LogHandler) {
         { label: 'node', value: versions.node },
       ],
       runningUnderARM64Translation: app.runningUnderARM64Translation,
-      rpcServerPath: dcController.rpcServerPath,
+      rpcServerPath,
       buildInfo: BuildInfo,
       isContentProtectionSupported:
         platform() === 'darwin' || platform() === 'win32',
@@ -205,14 +230,18 @@ export async function init(cwd: string, logHandler: LogHandler) {
     ev.returnValue = info
   })
 
-  ipcMain.on('app-get-path', (ev, arg) => {
+  ipc.on('app-get-path', (ev, arg) => {
     ev.returnValue = app.getPath(arg)
   })
+
+  notificationsInitIpc(ipc)
+  translationsInitIpc(ipc)
+  themesInitIpc(ipc)
 
   /**
    * https://www.electronjs.org/docs/latest/api/system-preferences#systempreferencesgetmediaaccessstatusmediatype-windows-macos
    */
-  ipcMain.handle('checkMediaAccess', (_ev, mediaType: MediaType) => {
+  ipc.handle('checkMediaAccess', (_ev, mediaType: MediaType) => {
     if (!systemPreferences.getMediaAccessStatus) {
       return new Promise(resolve => {
         resolve('unknown')
@@ -230,7 +259,7 @@ export async function init(cwd: string, logHandler: LogHandler) {
   /**
    * https://www.electronjs.org/docs/latest/api/system-preferences#systempreferencesaskformediaaccessmediatype-macos
    */
-  ipcMain.handle(
+  ipc.handle(
     'askForMediaAccess',
     (_ev, mediaType: MediaType): Promise<boolean | undefined> => {
       if (systemPreferences.askForMediaAccess) {
@@ -246,7 +275,7 @@ export async function init(cwd: string, logHandler: LogHandler) {
     }
   )
 
-  ipcMain.handle('fileChooser', async (_ev, options) => {
+  ipc.handle('fileChooser', async (_ev, options) => {
     if (!mainWindow.window) {
       throw new Error('window does not exist, this should never happen')
     }
@@ -256,7 +285,7 @@ export async function init(cwd: string, logHandler: LogHandler) {
   })
 
   let lastSaveDialogLocation: string | undefined = undefined
-  ipcMain.handle(
+  ipc.handle(
     'saveFile',
     async (_ev, pathToSource: string, filename: string) => {
       if (!mainWindow.window) {
@@ -296,12 +325,106 @@ export async function init(cwd: string, logHandler: LogHandler) {
       }
     }
   )
+  // Mostly a copy-paste of `saveFile` above.
+  ipc.handle(
+    'saveFiles',
+    async (_ev, ...args: Parameters<Runtime['downloadFiles']>) => {
+      const files = args[0]
 
-  ipcMain.handle('get-desktop-settings', async _ev => {
+      if (!mainWindow.window) {
+        throw new Error('window does not exist, this should never happen')
+      }
+
+      let base_path = lastSaveDialogLocation || app.getPath('downloads')
+
+      if (!existsSync(base_path)) {
+        base_path = app.getPath('downloads')
+      }
+
+      const { canceled, filePaths } = await dialog.showOpenDialog(
+        mainWindow.window,
+        {
+          // As of writing, `saveFiles` is only used for "export attachments".
+          title: tx('menu_export_attachments'),
+          defaultPath: base_path,
+          buttonLabel: tx('save'),
+          properties: ['openDirectory', 'createDirectory'],
+        }
+      )
+
+      if (filePaths.length > 1) {
+        log.warn(
+          'saveFiles: got multiple paths from the dialog, will use just the first one',
+          filePaths
+        )
+      }
+
+      const dir = filePaths[0]
+      if (canceled || !dir) {
+        return
+      }
+
+      lastSaveDialogLocation = dir
+
+      const promises = files.map(async f => {
+        const { pathToSource, filename: _filename } = f
+        const filename = path.basename(_filename)
+        if (filename !== _filename) {
+          log.warn(
+            `filename passed to saveFiles by front-end is not just a file name: "${_filename}", sanitized to "${filename}"`
+          )
+        }
+
+        const { name, ext } = path.parse(filename)
+
+        for (let i = 0; ; i++) {
+          const dest = path.join(
+            dir,
+            i === 0 ? filename : `${name} (${i})${ext}`
+          )
+
+          try {
+            await copyFile(pathToSource, dest, fs.constants.COPYFILE_EXCL)
+            break // success
+          } catch (error) {
+            if (
+              !(error instanceof Error) ||
+              !('code' in error) ||
+              error.code !== 'EEXIST'
+            ) {
+              throw error
+            }
+
+            // Sanity check, so the loop is not technically potentially endless.
+            if (i >= 999_999_999) {
+              throw new Error(
+                `could not find an unoccupied name for file after ${i} attempts`,
+                {
+                  cause: error,
+                }
+              )
+            }
+          }
+        }
+      })
+
+      const errors = (await Promise.allSettled(promises))
+        .filter(r => r.status !== 'fulfilled')
+        .map(r => r.reason)
+      if (errors.length !== 0) {
+        dialog.showErrorBox(
+          'Unhandled Error',
+          `Cannot copy files (${errors.length}/${promises.length} failed). Error: ${errors[0]}`
+        )
+      }
+    }
+  )
+
+  ipc.handle('get-desktop-settings', async _ev => {
     return DesktopSettings.state
   })
 
-  ipcMain.handle(
+  ipc.handle(
     'set-desktop-setting',
     async (
       _ev,
@@ -324,37 +447,37 @@ export async function init(cwd: string, logHandler: LogHandler) {
         mainWindow.applyHideMenuBar(Boolean(value))
         // Refresh menu to update checkbox state when changed from Settings UI
         refresh()
+      } else if (key === 'activeTheme') {
+        await applyNativeThemeSource(String(value))
       }
 
       return true
     }
   )
 
-  ipcMain.handle('get-autostart-state', () => {
+  ipc.handle('get-autostart-state', () => {
     return getAutostartState()
   })
 
-  ipcMain.handle(
-    'app.setBadgeCountAndTrayIconIndicator',
-    (_, count: number) => {
-      app.setBadgeCount(count)
-      set_has_unread(count !== 0)
-    }
-  )
+  ipc.handle('app.setBadgeCountAndTrayIconIndicator', (_, count: number) => {
+    app.setBadgeCount(count)
+    set_has_unread(count !== 0)
+    notificationsOnUnreadCountChanged(count)
+  })
 
-  ipcMain.handle('app.writeTempFileFromBase64', (_ev, name, content) =>
+  ipc.handle('app.writeTempFileFromBase64', (_ev, name, content) =>
     writeTempFileFromBase64(name, content)
   )
-  ipcMain.handle('app.writeTempFile', (_ev, name, content) =>
+  ipc.handle('app.writeTempFile', (_ev, name, content) =>
     writeTempFile(name, content)
   )
-  ipcMain.handle('app.copyFileToInternalTmpDir', (_ev, name, pathToFile) => {
+  ipc.handle('app.copyFileToInternalTmpDir', (_ev, name, pathToFile) => {
     return copyFileToInternalTmpDir(name, pathToFile)
   })
-  ipcMain.handle('app.removeTempFile', (_ev, path) => removeTempFile(path))
-  ipcMain.handle('app.deleteSticker', (_ev, path) => deleteSticker(path))
+  ipc.handle('app.removeTempFile', (_ev, path) => removeTempFile(path))
+  ipc.handle('app.deleteSticker', (_ev, path) => deleteSticker(path))
 
-  ipcMain.handle('electron.shell.openExternal', (_ev, url) => {
+  ipc.handle('electron.shell.openExternal', (_ev, url) => {
     if (
       url.toLowerCase().startsWith('http:') ||
       url.toLowerCase().startsWith('https:')
@@ -367,33 +490,46 @@ export async function init(cwd: string, logHandler: LogHandler) {
     }
   })
 
-  ipcMain.handle('electron.shell.openPath', (_ev, path) => {
+  ipc.handle('electron.shell.openPath', (_ev, path) => {
     // map sandbox path if on Windows
     return shell.openPath(mapPackagePath(path))
   })
-  ipcMain.handle('electron.clipboard.readText', () => {
+  ipc.handle('electron.clipboard.readText', () => {
     return clipboard.readText()
   })
-  ipcMain.handle('electron.clipboard.readImage', () => {
-    const image = clipboard.readImage()
+  ipc.handle('electron.clipboard.readImage', async () => {
+    for (const item of await clipboard.read()) {
+      const type = item.types.find(t => t.startsWith('image/'))
+      if (type == undefined) {
+        continue
+      }
 
-    // Electron just returns an empty base64 string (for example
-    // 'data:image/png;base64,' when no image was in the clipboard),
-    // we check that here and more conveniently return null instead
-    if (image.isEmpty()) {
-      return null
+      const blob = await item.getType(type)
+      if (!(blob instanceof Blob)) {
+        log.warn(
+          `clipboard item "${type}" is not a Blob, ignoring this item and proceeding`
+        )
+        continue
+      }
+
+      const base64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+      return `data:${type};base64,${base64}`
     }
-
-    return image.toDataURL()
+    return null
   })
-  ipcMain.handle('electron.clipboard.writeText', (_ev, text) => {
+  ipc.handle('electron.clipboard.writeText', (_ev, text) => {
     return clipboard.writeText(text)
   })
-  ipcMain.handle('electron.clipboard.writeImage', (_ev, path) => {
-    return clipboard.writeImage(nativeImage.createFromPath(path))
+  ipc.handle('electron.clipboard.writeImage', (_ev, path) => {
+    const png = nativeImage.createFromPath(path).toPNG()
+    return clipboard.write([
+      new ClipboardItem({
+        'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }),
+      }),
+    ])
   })
 
-  ipcMain.handle(
+  ipc.handle(
     'saveBackgroundImage',
     async (_ev, file: string, isDefaultPicture: boolean) => {
       const originalFilePath = !isDefaultPicture
@@ -415,7 +551,7 @@ export async function init(cwd: string, logHandler: LogHandler) {
     }
   )
 
-  ipcMain.handle(
+  ipc.handle(
     'openMessageHTML',
     async (
       _ev,
@@ -439,7 +575,7 @@ export async function init(cwd: string, logHandler: LogHandler) {
     }
   )
 
-  ipcMain.handle(
+  ipc.handle(
     'startOutgoingVideoCall',
     (
       _ev,
@@ -450,7 +586,7 @@ export async function init(cwd: string, logHandler: LogHandler) {
       startOutgoingVideoCall(accountId, chatId, param)
     }
   )
-  ipcMain.handle(
+  ipc.handle(
     'openIncomingVideoCallWindow',
     (_ev, ...args: Parameters<Runtime['openIncomingVideoCallWindow']>) => {
       openIncomingVideoCallWindow(...args)

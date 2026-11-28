@@ -256,6 +256,7 @@ pub fn run() -> i32 {
             app_path::get_app_path,
             clipboard::get_clipboard_image_as_data_uri,
             file_dialogs::download_file,
+            file_dialogs::download_files,
             file_dialogs::show_open_file_dialog,
             i18n::commands::get_locale_data,
             i18n::commands::change_lang,

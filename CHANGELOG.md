@@ -2,6 +2,102 @@
 
 All notable changes to this project will be documented in this file.
 
+<a id="2_69_1"></a>
+## [2.69.1] - 2026-11-18
+
+### Miscellaneous Tasks
+
+- Upgrade Electron to v45
+- Improve webxdc security
+
+<a id="2_69_0"></a>
+## [2.69.0] - 2026-11-12
+
+### Added
+
+- Show an image editor before sending image messages ([#6880](https://github.com/deltachat/deltachat-desktop/issues/6880))
+- Link to contact in location info messages ([#6895](https://github.com/deltachat/deltachat-desktop/issues/6895))
+- Enable to react to saved messages ([#6894](https://github.com/deltachat/deltachat-desktop/issues/6894))
+- Allow user to resize chat list
+- Handle Add Device QR from default QR scanner
+- Jump to unpinned message ([#6901](https://github.com/deltachat/deltachat-desktop/issues/6901))
+- Button to show password of a Transport
+- Make it easier to edit the group image ([#6908](https://github.com/deltachat/deltachat-desktop/issues/6908))
+- Voice msg player: nexttrack MediaSession API
+
+### Build system
+
+- Introduce displayName "Delta Chat" ([#6939](https://github.com/deltachat/deltachat-desktop/issues/6939))
+
+### Fixed
+
+- WebXDC: don't leak user locale if empty name
+- Open error dialog on backup export error
+- A11y of "show password" button in Transports
+- Hide forwarded in pinned messages ([#6906](https://github.com/deltachat/deltachat-desktop/issues/6906))
+- Adapt menu bar color to selected theme ([#6929](https://github.com/deltachat/deltachat-desktop/issues/6929))
+- Better sync global audio player to others
+- Remember if chat was unselected
+
+### Miscellaneous Tasks
+
+- Upgrade Electron to v44
+- Upgrade Core to 2.69.0
+- Update export button text ([#6949](https://github.com/deltachat/deltachat-desktop/issues/6949))
+
+### Other
+
+- Transports: move "edit" behind menu
+- Don't show export error on cancel
+- Set higher minSize for message list
+- SendBackup: no Escape on transferring
+- Less eager Shift + Click msg select
+- Disappearing Messages button title
+
+### Removed
+
+- Remove 'recent apps' in favor of 'pinned messages'
+
+<a id="2_65_0"></a>
+## [2.65.0] - 2026-10-23
+
+### Added
+
+- Pinned messages ([#6802](https://github.com/deltachat/deltachat-desktop/issues/6802))
+- Message multiselect: "Resend" and "Export Attachments"
+- Language setting: new "System default" option
+
+### Changed
+
+- Linux: accessing the camera through PipeWire is now opt-in via the `--pipewire-camera` flag, as it made the camera hang on some systems. Use the flag if your camera only works through PipeWire, e.g. on Mobian ([#6859](https://github.com/deltachat/deltachat-desktop/issues/6859))
+- Channels: the owner now only sees the total number of reactions, not who reacted with what ([#6870](https://github.com/deltachat/deltachat-desktop/issues/6870))
+- Chats can now be pinned directly from the archive
+- Clicking anywhere on a message's row now works, not just on the message bubble
+- Message multiselect: hide the message hover menu
+- Avoid "Log In" wording, in line with Android and iOS ([#6820](https://github.com/deltachat/deltachat-desktop/issues/6820))
+- Consistent "Delta Chat" spelling in window titles, the tray menu and other places
+
+### Fixed
+
+- Camera (QR scanner, calls) not working after opening the "Help" window
+- Screen readers now announce the correct number of items in long lists
+- Apps (WebXDC) can no longer open the "Open Link?" dialog or other Delta Chat dialogs while Delta Chat is not focused
+- "Help" window: escape translated strings (hardening, not exploitable with current translations)
+
+### Removed
+
+- Hashtags are no longer turned into links that start a search ([#6850](https://github.com/deltachat/deltachat-desktop/issues/6850))
+
+### Miscellaneous Tasks
+
+- Upgrade Electron to 43.8
+- Upgrade core to 2.65.0,
+  notable changes:
+  - Read receipts are no longer requested or sent for unencrypted messages
+  - Animated WebP images are no longer converted to JPEG
+  - Reactions no longer flood channel summaries
+  - Lower memory usage when sending large attachments on Linux
+
 <a id="2_62_0"></a>
 ## [2.62.0] - 2026-09-23
 
@@ -4335,7 +4431,10 @@ This section is only relevant to contributors.
 **Historical Note 2** We removed the older changelog, you can look at the git history to get it. (version numbers made hallmark crazy)
 
 
-[unreleased]: https://github.com/deltachat/deltachat-desktop/compare/v2.62.0...HEAD
+[unreleased]: https://github.com/deltachat/deltachat-desktop/compare/v2.69.1...HEAD
+[2.69.1]: https://github.com/deltachat/deltachat-desktop/compare/v2.69.0...v2.69.1
+[2.69.0]: https://github.com/deltachat/deltachat-desktop/compare/v2.65.0...v2.69.0
+[2.65.0]: https://github.com/deltachat/deltachat-desktop/compare/v2.62.0...v2.65.0
 [2.62.0]: https://github.com/deltachat/deltachat-desktop/compare/v2.59.1...v2.62.0
 [2.59.1]: https://github.com/deltachat/deltachat-desktop/compare/v2.59.0...v2.59.1
 [2.59.0]: https://github.com/deltachat/deltachat-desktop/compare/v2.57.0...v2.59.0

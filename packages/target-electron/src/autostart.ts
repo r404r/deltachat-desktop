@@ -6,6 +6,7 @@ import { join } from 'path'
 import { getLogger } from '@deltachat-desktop/shared/logger.js'
 import { appx } from './isAppx.js'
 import { AutostartState } from '@deltachat-desktop/shared/shared-types.js'
+import { appName } from '@deltachat-desktop/shared/constants.js'
 
 const log = getLogger('main/autostart')
 
@@ -37,6 +38,10 @@ function getLinuxAutostartFilePath(): string {
 // Returns the command for the Exec= key of the autostart desktop entry,
 // without the trailing app arguments (`-- --minimized`).
 function getLinuxExecCommand(): string {
+  if (process.env.DELTA_CHAT_AUTOSTART_EXEC) {
+    // Can be set by distribution packages
+    return process.env.DELTA_CHAT_AUTOSTART_EXEC
+  }
   if (process.env.FLATPAK_ID) {
     return `flatpak run ${process.env.FLATPAK_ID}`
   }
@@ -91,8 +96,8 @@ async function getLinuxAutostartRegisteredState(): Promise<boolean> {
 function getLinuxDesktopFileContent(): string {
   return `[Desktop Entry]
 Type=Application
-Name=Delta Chat
-Comment=Delta Chat decentralized private messenger
+Name=${appName}
+Comment=${appName} decentralized private messenger
 Exec=${getLinuxExecCommand()} -- --minimized
 Hidden=false
 NoDisplay=false
