@@ -166,15 +166,18 @@ paired). Disable otherwise.
 `r404r-release.yml` (lives only on `r404r-main`) is the fork's
 purpose-built release pipeline. Triggered by `r404r-v*` tag pushes.
 
-**Build matrix (5 jobs in parallel):**
+**Build matrix (3 Tauri jobs in parallel).** Electron is not built.
+`<ver>` is `packages/target-tauri/package.json` `version`, not the git tag.
+Download names use `aarch64` or `x86_64` only.
 
-| Job              | Runner                 | Output                              |
-| ---------------- | ---------------------- | ----------------------------------- |
-| `electron-mac`   | `macos-latest` (arm64) | `DeltaChat-<ver>-arm64.dmg`         |
-| `electron-linux` | `ubuntu-22.04`         | `DeltaChat-<ver>.AppImage`          |
-| `tauri-mac`      | `macos-latest` (arm64) | `deltachat-tauri_<ver>_aarch64.dmg` |
-| `tauri-linux`    | `ubuntu-22.04`         | `.deb` + `.rpm` + `.AppImage`       |
-| `tauri-windows`  | `windows-latest`       | `.msi` + `.exe` (NSIS)              |
+| Job              | Runner                 | Output                                          |
+| ---------------- | ---------------------- | ----------------------------------------------- |
+| `tauri-mac`      | `macos-latest` (arm64) | `deltachat-tauri_<ver>_aarch64.dmg`             |
+| `tauri-linux`    | `ubuntu-22.04`         | `deltachat-tauri_<ver>_x86_64.deb`              |
+|                  |                        | `deltachat-tauri_<ver>_x86_64.rpm`              |
+|                  |                        | `deltachat-tauri_<ver>_x86_64.AppImage`         |
+| `tauri-windows`  | `windows-latest`       | `deltachat-tauri_<ver>_x86_64.msi`              |
+|                  |                        | `deltachat-tauri_<ver>_x86_64.exe`              |
 
 **Final job (`release`):**
 
@@ -192,8 +195,7 @@ tag>..<this tag>` (or, if this is the first such tag, walks back 50
 
 **macOS specifics:**
 
-- Both Electron and Tauri are ad-hoc signed (no Apple Developer cert).
-- Electron uses `-c.mac.identity=null -c.afterSign=./stub.cjs`.
+- The Tauri macOS build is ad-hoc signed (no Apple Developer cert).
 - Tauri uses `APPLE_SIGNING_IDENTITY=-`, then **re-signs the .app** with
   `bundle_resources/Entitlements.dev.plist`, then **rebuilds the DMG**
   via `bundle_dmg.sh` from the re-signed bundle. Necessary because
