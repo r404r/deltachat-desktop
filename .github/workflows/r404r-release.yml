@@ -1,10 +1,16 @@
 # r404r fork release workflow.
 #
 # Triggered by `r404r-v*` tag pushes (does NOT match upstream's `v*` tags).
-# Builds Electron+Tauri across mac/Linux/Windows (no Apple Developer cert,
-# so macOS bundles are ad-hoc signed and re-signed with our dev
+# Builds Tauri only, across mac/Linux/Windows (no Apple Developer cert,
+# so the macOS bundle is ad-hoc signed and re-signed with our dev
 # entitlements per docs-fix/09-tauri-macos-adhoc-build.md). Collects every
 # artifact and creates a GitHub Release with auto-generated changelog.
+#
+# Download names are `deltachat-tauri_<package version>_<arch>.<ext>`.
+# `<arch>` is `aarch64` or `x86_64`. The version is the `version` field in
+# `packages/target-tauri/package.json`, not the git tag. GitHub still adds
+# its own Source code zip and tar.gz to the Release; this workflow does
+# not build those.
 #
 # Lives only on `r404r-main`; the `main` branch is a pristine upstream
 # mirror and must not contain this file. See README.r404r.md for the
@@ -22,101 +28,7 @@ permissions:
 
 jobs:
   # =====================================================================
-  # 1) Electron macOS arm64 (.dmg, ad-hoc signed)
-  # =====================================================================
-  electron-mac:
-    name: Electron macOS arm64
-    runs-on: macos-latest # arm64 by default on GitHub-hosted runners
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.x
-      - name: install pnpm
-        run: npm i -g pnpm
-      - name: install deps
-        run: pnpm install --frozen-lockfile
-      - name: build production frontend + main process
-        env:
-          VERSION_INFO_GIT_REF: ${{ github.ref_name }}
-        working-directory: packages/target-electron
-        run: pnpm build4production
-      - name: prepare electron-builder
-        working-directory: packages/target-electron
-        run: |
-          pnpm pack:generate_config
-          pnpm pack:patch-node-modules
-      - name: create afterSign stub
-        working-directory: packages/target-electron
-        run: echo "module.exports=()=>Promise.resolve()" > stub.cjs
-      - name: build DMG (ad-hoc signed)
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-          # `--publish never` below disables electron-builder's auto-publish
-          # logic. Without GH_TOKEN set, electron-builder errors out as soon
-          # as it sees a tag context, even with --publish never. Provide it
-          # so any incidental rate-limited GH-releases download (e.g. the
-          # dmg-builder bundle) can authenticate too.
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        working-directory: packages/target-electron
-        run: |
-          pnpm exec electron-builder \
-            --config ./electron-builder.json5 \
-            --publish never \
-            --mac dmg \
-            -c.mac.provisioningProfile= \
-            -c.mac.identity=null \
-            -c.afterSign=./stub.cjs
-      - uses: actions/upload-artifact@v4
-        with:
-          name: electron-mac-arm64
-          path: packages/target-electron/dist/DeltaChat-*-arm64.dmg
-          if-no-files-found: error
-
-  # =====================================================================
-  # 2) Electron Linux x86_64 (.AppImage)
-  # =====================================================================
-  electron-linux:
-    name: Electron Linux x86_64
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22.x
-      - name: install pnpm
-        run: npm i -g pnpm
-      - name: install deps
-        run: pnpm install --frozen-lockfile
-      - name: build production frontend + main process
-        env:
-          VERSION_INFO_GIT_REF: ${{ github.ref_name }}
-        working-directory: packages/target-electron
-        run: pnpm build4production
-      - name: prepare electron-builder
-        working-directory: packages/target-electron
-        run: |
-          pnpm pack:generate_config
-          pnpm pack:patch-node-modules
-      - name: build AppImage
-        env:
-          # See electron-mac job above for why both flags are needed even
-          # though we don't intend to publish from this step.
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        working-directory: packages/target-electron
-        run: |
-          pnpm exec electron-builder \
-            --config ./electron-builder.json5 \
-            --publish never \
-            --linux AppImage
-      - uses: actions/upload-artifact@v4
-        with:
-          name: electron-linux-x86_64
-          path: packages/target-electron/dist/*.AppImage
-          if-no-files-found: error
-
-  # =====================================================================
-  # 3) Tauri macOS arm64 (.dmg, ad-hoc signed + re-signed with dev
+  # 1) Tauri macOS arm64 (.dmg, ad-hoc signed + re-signed with dev
   #    entitlements + DMG repacked from the re-signed .app)
   # =====================================================================
   tauri-mac:
@@ -175,6 +87,11 @@ jobs:
         # docs-fix/09 known issue #4.
         working-directory: target/release/bundle/dmg
         run: |
+          set -euo pipefail
+          ver=$(node -p "require('$(git rev-parse --show-toplevel)/packages/target-tauri/package.json').version")
+          case "$ver" in
+            ''|*[!0-9A-Za-z._-]*) echo "refusing package version: $ver" >&2; exit 1 ;;
+          esac
           rm -f deltachat-tauri_*.dmg rw.*.dmg
           bash bundle_dmg.sh \
             --volname "deltachat-tauri" \
@@ -182,7 +99,7 @@ jobs:
             --icon "deltachat-tauri.app" 180 170 \
             --app-drop-link 480 170 \
             --window-size 660 400 \
-            "deltachat-tauri_${{ github.ref_name }}_aarch64.dmg" \
+            "deltachat-tauri_${ver}_aarch64.dmg" \
             "../macos/deltachat-tauri.app"
       - uses: actions/upload-artifact@v4
         with:
@@ -191,7 +108,7 @@ jobs:
           if-no-files-found: error
 
   # =====================================================================
-  # 4) Tauri Linux x86_64 (.deb + .rpm + .AppImage)
+  # 2) Tauri Linux x86_64 (.deb + .rpm + .AppImage)
   # =====================================================================
   tauri-linux:
     name: Tauri Linux x86_64
@@ -228,22 +145,43 @@ jobs:
           VERSION_INFO_GIT_REF: ${{ github.ref_name }}
         working-directory: packages/target-tauri
         run: pnpm build4production
+      - name: clear cached bundles
+        shell: bash
+        run: rm -rf target/release/bundle
       - name: build Tauri
         env:
           VERSION_INFO_GIT_REF: ${{ github.ref_name }}
         working-directory: packages/target-tauri
         run: pnpm tauri build
+      - name: rename bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver=$(node -p "require('./packages/target-tauri/package.json').version")
+          case "$ver" in
+            ''|*[!0-9A-Za-z._-]*) echo "refusing package version: $ver" >&2; exit 1 ;;
+          esac
+          shopt -s nullglob
+          debs=(target/release/bundle/deb/*.deb)
+          rpms=(target/release/bundle/rpm/*.rpm)
+          images=(target/release/bundle/appimage/*.AppImage)
+          test "${#debs[@]}" -eq 1
+          test "${#rpms[@]}" -eq 1
+          test "${#images[@]}" -eq 1
+          mv "${debs[0]}" "target/release/bundle/deb/deltachat-tauri_${ver}_x86_64.deb"
+          mv "${rpms[0]}" "target/release/bundle/rpm/deltachat-tauri_${ver}_x86_64.rpm"
+          mv "${images[0]}" "target/release/bundle/appimage/deltachat-tauri_${ver}_x86_64.AppImage"
       - uses: actions/upload-artifact@v4
         with:
           name: tauri-linux-x86_64
           path: |
-            target/release/bundle/deb/*.deb
-            target/release/bundle/rpm/*.rpm
-            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/deb/deltachat-tauri_*_x86_64.deb
+            target/release/bundle/rpm/deltachat-tauri_*_x86_64.rpm
+            target/release/bundle/appimage/deltachat-tauri_*_x86_64.AppImage
           if-no-files-found: error
 
   # =====================================================================
-  # 5) Tauri Windows x86_64 (.msi + .exe)
+  # 3) Tauri Windows x86_64 (.msi + .exe)
   # =====================================================================
   tauri-windows:
     name: Tauri Windows x86_64
@@ -272,17 +210,35 @@ jobs:
           VERSION_INFO_GIT_REF: ${{ github.ref_name }}
         working-directory: packages/target-tauri
         run: pnpm build4production
+      - name: clear cached bundles
+        shell: bash
+        run: rm -rf target/release/bundle
       - name: build Tauri
         env:
           VERSION_INFO_GIT_REF: ${{ github.ref_name }}
         working-directory: packages/target-tauri
         run: pnpm tauri build
+      - name: rename bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver=$(node -p "require('./packages/target-tauri/package.json').version")
+          case "$ver" in
+            ''|*[!0-9A-Za-z._-]*) echo "refusing package version: $ver" >&2; exit 1 ;;
+          esac
+          shopt -s nullglob
+          msis=(target/release/bundle/msi/*.msi)
+          exes=(target/release/bundle/nsis/*.exe)
+          test "${#msis[@]}" -eq 1
+          test "${#exes[@]}" -eq 1
+          mv "${msis[0]}" "target/release/bundle/msi/deltachat-tauri_${ver}_x86_64.msi"
+          mv "${exes[0]}" "target/release/bundle/nsis/deltachat-tauri_${ver}_x86_64.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: tauri-windows-x86_64
           path: |
-            target/release/bundle/msi/*.msi
-            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/deltachat-tauri_*_x86_64.msi
+            target/release/bundle/nsis/deltachat-tauri_*_x86_64.exe
           if-no-files-found: error
 
   # =====================================================================
@@ -291,8 +247,6 @@ jobs:
   release:
     name: Create GitHub Release
     needs:
-      - electron-mac
-      - electron-linux
       - tauri-mac
       - tauri-linux
       - tauri-windows
