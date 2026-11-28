@@ -170,14 +170,14 @@ purpose-built release pipeline. Triggered by `r404r-v*` tag pushes.
 `<ver>` is `packages/target-tauri/package.json` `version`, not the git tag.
 Download names use `aarch64` or `x86_64` only.
 
-| Job              | Runner                 | Output                                          |
-| ---------------- | ---------------------- | ----------------------------------------------- |
-| `tauri-mac`      | `macos-latest` (arm64) | `deltachat-tauri_<ver>_aarch64.dmg`             |
-| `tauri-linux`    | `ubuntu-22.04`         | `deltachat-tauri_<ver>_x86_64.deb`              |
-|                  |                        | `deltachat-tauri_<ver>_x86_64.rpm`              |
-|                  |                        | `deltachat-tauri_<ver>_x86_64.AppImage`         |
-| `tauri-windows`  | `windows-latest`       | `deltachat-tauri_<ver>_x86_64.msi`              |
-|                  |                        | `deltachat-tauri_<ver>_x86_64.exe`              |
+| Job             | Runner                 | Output                                  |
+| --------------- | ---------------------- | --------------------------------------- |
+| `tauri-mac`     | `macos-latest` (arm64) | `deltachat-tauri_<ver>_aarch64.dmg`     |
+| `tauri-linux`   | `ubuntu-22.04`         | `deltachat-tauri_<ver>_x86_64.deb`      |
+|                 |                        | `deltachat-tauri_<ver>_x86_64.rpm`      |
+|                 |                        | `deltachat-tauri_<ver>_x86_64.AppImage` |
+| `tauri-windows` | `windows-latest`       | `deltachat-tauri_<ver>_x86_64.msi`      |
+|                 |                        | `deltachat-tauri_<ver>_x86_64.exe`      |
 
 **Final job (`release`):**
 
