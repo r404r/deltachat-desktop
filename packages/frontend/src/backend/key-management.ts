@@ -114,15 +114,30 @@ export async function getContactKeyInfo(
   accountId: number,
   contactId: number
 ): Promise<ContactKeyInfo> {
-  const [contact, encryptionInfo] = await Promise.all([
+  const [contact, encryptionInfo, selfFingerprint] = await Promise.all([
     BackendRemote.rpc.getContact(accountId, contactId),
     BackendRemote.rpc.getContactEncryptionInfo(accountId, contactId),
+    // v2.69.0 encryption info no longer labels blocks with the address.
+    // Our own fingerprint (same path as the account-key screen) tells the
+    // parser which block belongs to the contact. A failure here must not
+    // hide the contact: v2.62.0 text can still be parsed from the address.
+    getAccountKeyInfo(accountId)
+      .then(info => info.fingerprint)
+      .catch(err => {
+        log.warn('getAccountKeyInfo failed while reading a contact key', err)
+        return ''
+      }),
   ])
   return {
     contactId,
     displayName: contact.displayName,
     address: contact.address,
-    fingerprint: parseFingerprintFromInfo(encryptionInfo, contact.address),
+    fingerprint: parseFingerprintFromInfo(
+      encryptionInfo,
+      contact.address,
+      selfFingerprint,
+      contact.displayName
+    ),
     isEncrypted: contact.e2eeAvail,
     encryptionInfo,
   }

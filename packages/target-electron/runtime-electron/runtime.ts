@@ -226,8 +226,8 @@ class ElectronRuntime implements Runtime {
   }): Promise<void> {
     return ipcBackend.invoke('openIncomingVideoCallWindow', params)
   }
-  openMapsWebxdc(accountId: number, chatId?: number | undefined): void {
-    ipcBackend.invoke('open-maps-webxdc', accountId, chatId)
+  openMapsWebxdc(accountId: number, chatId?: number, contactId?: number): void {
+    ipcBackend.invoke('open-maps-webxdc', accountId, chatId, contactId)
   }
   saveBackgroundImage(
     file: string,
@@ -303,9 +303,6 @@ class ElectronRuntime implements Runtime {
   closeAllWebxdcInstances(): void {
     ipcBackend.invoke('close-all-webxdc')
   }
-  restartApp(): void {
-    ipcBackend.invoke('restart_app')
-  }
 
   getDesktopSettings(): Promise<DesktopSettingsType> {
     return ipcBackend.invoke('get-desktop-settings')
@@ -339,6 +336,11 @@ class ElectronRuntime implements Runtime {
   }
   async downloadFile(pathToSource: string, filename: string): Promise<void> {
     await ipcBackend.invoke('saveFile', pathToSource, filename)
+  }
+  async downloadFiles(
+    files: Array<{ pathToSource: string; filename: string }>
+  ): Promise<void> {
+    await ipcBackend.invoke('saveFiles', files)
   }
   readClipboardText(): Promise<string> {
     return ipcBackend.invoke('electron.clipboard.readText')

@@ -47,6 +47,7 @@ permissions = [
     "allow-get-app-path",
     "allow-get-clipboard-image-as-data-uri",
     "allow-download-file",
+    "allow-download-files",
     "allow-show-open-file-dialog",
     "allow-get-locale-data",
     "allow-change-lang",

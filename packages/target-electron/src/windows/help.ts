@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, shell } from 'electron'
+import { BrowserWindow, Menu, session } from 'electron'
 import { join } from 'path'
 import { stat } from 'fs/promises'
 import { platform } from 'os'
@@ -17,6 +17,7 @@ import {
 } from '../menu.js'
 import { initMinWinDimensionHandling } from './helpers.js'
 import { setContentProtection } from '../content-protection.js'
+import { openExternalHttpOrPromptToCopy } from '../deltachat/link-clicks.js'
 
 const log = getLogger('main/help')
 
@@ -61,6 +62,9 @@ export async function openHelpWindow(locale: string, anchor?: string) {
     minWidth: 450,
     minHeight: 450,
   }
+
+  const ses = session.fromPartition('help-window')
+
   const help_window = (win = new BrowserWindow({
     backgroundColor: '#282828',
     darkTheme: true, // Forces dark theme (GTK+3)
@@ -71,6 +75,7 @@ export async function openHelpWindow(locale: string, anchor?: string) {
     useContentSize: true, // Specify web page size without OS chrome
 
     webPreferences: {
+      session: ses,
       contextIsolation: true,
       sandbox: true,
       spellcheck: false,
@@ -110,7 +115,9 @@ export async function openHelpWindow(locale: string, anchor?: string) {
 
   win.webContents.on('will-navigate', (_ev, url) => {
     log.debug('open ', url)
-    shell.openExternal(url)
+    if (win != null) {
+      openExternalHttpOrPromptToCopy(win, url)
+    }
   })
 
   win.on('close', _e => {
@@ -125,14 +132,14 @@ export async function openHelpWindow(locale: string, anchor?: string) {
     const back_btn = document.createElement('button');
     back_btn.className = 'back-btn';
     back_btn.onclick = (ev) => {document.body.scrollTop = 0; document.documentElement.scrollTop = 0;};
-    back_btn.innerText = '↑ ${tx('menu_scroll_to_top')}';
+    back_btn.innerText = '↑ ' + ${JSON.stringify(tx('menu_scroll_to_top'))};
     body.append(back_btn);
   `)
 
   // help does not need web permissions so deny all
-  win.webContents.session.setPermissionCheckHandler((_wc, _permission) => false)
-  win.webContents.session.setPermissionRequestHandler(
-    (_wc, _permission, callback) => callback(false)
+  ses.setPermissionCheckHandler((_wc, _permission) => false)
+  ses.setPermissionRequestHandler((_wc, _permission, callback) =>
+    callback(false)
   )
 
   const isMac = platform() === 'darwin'

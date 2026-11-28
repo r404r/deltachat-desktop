@@ -29,6 +29,7 @@ import {
 } from '@deltachat-desktop/shared/themes.js'
 
 import { MessageToBackend } from '../src/runtime-ws-protocol.js'
+import { appName } from '@deltachat-desktop/shared/constants.js'
 
 const { WebsocketTransport } = yerpc
 
@@ -47,7 +48,7 @@ class BrowserTransport extends WebsocketTransport {
       (message as any)['method'] === 'error_other_client_stole_dc_connection'
     ) {
       alert(
-        'error other client stole dc connection.\nonly use deltachat web in one browser at a time.\nreload to steal connection back.'
+        `error other client stole dc connection.\nonly use ${appName} web in one browser at a time.\nreload to steal connection back.`
       )
       throw new Error(
         'connection inactive: error other client stole dc connection, please reload page'
@@ -155,7 +156,11 @@ class BrowserRuntime implements Runtime {
 
   // #endregion
 
-  openMapsWebxdc(_accountId: number, _chatId?: number | undefined): void {
+  openMapsWebxdc(
+    _accountId: number,
+    _chatId?: number,
+    _contactId?: number
+  ): void {
     throw new Error('Method not implemented.')
   }
 
@@ -514,7 +519,7 @@ class BrowserRuntime implements Runtime {
     })
   }
   setBadgeCounter(value: number): void {
-    document.title = `DeltaChat${value ? `(${value})` : ''}`
+    document.title = `${appName}${value ? `(${value})` : ''}`
   }
   deleteWebxdcAccountData(_accountId: number): Promise<void> {
     // not applicable in browser
@@ -522,9 +527,6 @@ class BrowserRuntime implements Runtime {
     return Promise.resolve()
   }
   closeAllWebxdcInstances(): void {
-    this.log.critical('Method not implemented.')
-  }
-  restartApp(): void {
     this.log.critical('Method not implemented.')
   }
   private runtime_info: RuntimeInfo | null = null
@@ -570,6 +572,13 @@ class BrowserRuntime implements Runtime {
         'Browser does not support opening urls outside of blob directory'
       )
     }
+  }
+  async downloadFiles(
+    files: Array<{ pathToSource: string; filename: string }>
+  ): Promise<void> {
+    await Promise.all(
+      files.map(f => this.downloadFile(f.pathToSource, f.filename))
+    )
   }
   readClipboardText(): Promise<string> {
     return navigator.clipboard.readText()

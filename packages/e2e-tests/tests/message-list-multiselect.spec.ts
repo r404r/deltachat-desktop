@@ -55,6 +55,16 @@ const expectMessages = async (messageNums: number[]) => {
 
 const fixturesPath = path.join(import.meta.dirname, '..', 'fixtures')
 const imagePath = path.join(fixturesPath, 'Deltachat-Logo.png')
+const attachImage = async () => {
+  const fileChooserPromise = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Attach' }).click()
+  await page.getByRole('menuitem', { name: 'Image' }).click()
+  const fileChooser = await fileChooserPromise
+  await fileChooser.setFiles(imagePath)
+  await expect(
+    page.getByRole('region', { name: 'Write a message' }).getByRole('img')
+  ).toBeVisible()
+}
 
 test.beforeAll(async ({ browser }) => {
   page = await browser.newPage()
@@ -66,6 +76,9 @@ test.beforeAll(async ({ browser }) => {
 
   for (let i = 1; i <= 9; i++) {
     await textarea().fill(getMessageText(i))
+    if (i === 6) {
+      await attachImage()
+    }
     await textarea().press('ControlOrMeta+Enter')
     await expect(textarea()).toBeEmpty()
   }
@@ -132,20 +145,35 @@ test.describe('Ctrl + Click', () => {
   })
 })
 
+test.describe('Shift + Click', () => {
+  test("Shift + Click on a single message doesn't select message", async () => {
+    await getMessage(2).click()
+    await expectSelectedMessages([])
+
+    await getMessage(2).click({ modifiers: ['Shift'] })
+    await expectSelectedMessages([])
+
+    // But Shift + Clicking on another does work.
+    await getMessage(3).click({ modifiers: ['Shift'] })
+    await expectSelectedMessages([2, 3])
+
+    await getMessage(2).click({ modifiers: ['Shift'] })
+    await expectSelectedMessages([2])
+    await getMessage(2).click({ modifiers: ['Shift'] })
+    await expectSelectedMessages([2])
+
+    await getMessage(2).click()
+    await expectSelectedMessages([])
+  })
+})
+
 test.describe('clickable elements', () => {
   let image!: Locator
   let link!: Locator
   let closeDialogButton!: Locator
   test.beforeAll(async () => {
     // Prepare a message with an image and a link.
-    const fileChooserPromise = page.waitForEvent('filechooser')
-    await page.getByRole('button', { name: 'Attach' }).click()
-    await page.getByRole('menuitem', { name: 'Image' }).click()
-    const fileChooser = await fileChooserPromise
-    await fileChooser.setFiles(imagePath)
-    await expect(
-      page.getByRole('region', { name: 'Write a message' }).getByRole('img')
-    ).toBeVisible()
+    await attachImage()
     await textarea().fill(
       getMessageText(42) + '\nhttps://localhost/somepage.html'
     )
@@ -216,35 +244,29 @@ test.describe('clickable elements', () => {
     await expectSelectedMessages([2, 42])
   })
 
-  test('message three-dot menu', async () => {
+  test('message three-dot menu is hidden', async () => {
     await getMessage(4).click()
     await expectSelectedMessages([])
+
+    await getMessage(2).hover()
+    await expect(
+      getMessage(2).getByRole('button', { name: 'Message actions' })
+    ).toBeVisible()
 
     await getMessage(2).click({ modifiers: ['ControlOrMeta'] })
     await getMessage(4).click({ modifiers: ['ControlOrMeta'] })
     await getMessage(7).click({ modifiers: ['ControlOrMeta'] })
     await expectSelectedMessages([2, 4, 7])
 
-    for (const i of [4, 2, 7]) {
+    for (const i of [1, 2, 3, 4, 5]) {
       await getMessage(i).hover()
-      await getMessage(i)
-        .getByRole('button', { name: 'Message actions' })
-        .click()
-      await expectSelectedMessages([2, 4, 7])
-      await page.getByRole('menuitem', { name: 'Delete' }).click()
-      await expect(page.getByRole('dialog')).toContainText('Delete 3 messages?')
-      await page.keyboard.press('Escape')
-      await expectSelectedMessages([2, 4, 7])
+      await expect(
+        getMessage(i).getByRole('button', { name: 'Message actions' })
+      ).not.toBeVisible()
     }
 
-    await expectSelectedMessages([2, 4, 7])
-    await getMessage(3).hover()
-    await getMessage(3).getByRole('button', { name: 'Message actions' }).click()
-    // Not multiselect member - reset selection.
-    await expectSelectedMessages([])
-    await page.getByRole('menuitem', { name: 'Delete' }).click()
-    await expect(page.getByRole('dialog')).toContainText('Delete this message?')
     await page.keyboard.press('Escape')
+    await expectSelectedMessages([])
   })
 })
 
@@ -257,16 +279,86 @@ test('Click on dead space', async () => {
   })
   await expectSelectedMessages([5])
 
-  // Space between message bubbles.
-  const deadSpace = page
-    .getByRole('list', { name: 'Messages' })
-    .filter({ has: page.getByText(makeMessageRegex(5)) })
-  await deadSpace.click({ modifiers: ['ControlOrMeta'] })
+  await getMessage(5).click({
+    position: { x: 0, y: -5 },
+    // Force because otherwise we get ".message-list intercepts click events"
+    force: true,
+    modifiers: ['ControlOrMeta'],
+  })
   await expectSelectedMessages([5])
-  await deadSpace.click({ modifiers: ['Shift'] })
+  await getMessage(5).click({
+    position: { x: 0, y: -5 },
+    force: true,
+    modifiers: ['Shift'],
+  })
   await expectSelectedMessages([5])
-  await deadSpace.click({ modifiers: [] })
+  await getMessage(5).click({
+    position: { x: 0, y: -5 },
+    force: true,
+    modifiers: [],
+  })
   await expectSelectedMessages([])
+})
+
+test('menu items', async () => {
+  await getMessage(2).click()
+  await expectSelectedMessages([])
+
+  await getMessage(2).click({ modifiers: ['ControlOrMeta'] })
+  await getMessage(7).click({ modifiers: ['ControlOrMeta'] })
+  await expectSelectedMessages([2, 7])
+  await getMessage(7).click({
+    button: 'right',
+  })
+
+  await expect(page.getByRole('menuitem')).toHaveText([
+    'Forward',
+    // 'Export Attachments',
+    'Resend',
+    'Delete',
+  ])
+  await page.keyboard.press('Escape')
+
+  // Message with an attachment
+  await getMessage(6).click({ modifiers: ['ControlOrMeta'] })
+  await getMessage(7).click({
+    button: 'right',
+  })
+  await expect(page.getByRole('menuitem')).toHaveText([
+    'Forward',
+    'Export Attachments',
+    'Resend',
+    'Delete',
+  ])
+
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+})
+
+test('resend several', async () => {
+  const getDeliveryStatus = (messageNum: number) =>
+    getMessage(messageNum)
+      .getByRole('status')
+      .filter({ hasText: 'Delivery status' })
+
+  await getMessage(3).click()
+  await expectSelectedMessages([])
+
+  await getMessage(3).click({ modifiers: ['ControlOrMeta'] })
+  await getMessage(8).click({ modifiers: ['ControlOrMeta'] })
+  await expectSelectedMessages([3, 8])
+
+  // Ugh, all messages are already `Delivery status: Sending`
+  // because it's a no-network account.
+  // await expect(getDeliveryStatus(3)).not.toContainText('Sending')
+  // await expect(getDeliveryStatus(8)).not.toContainText('Sending')
+
+  await getMessage(8).click({
+    button: 'right',
+  })
+  await page.getByRole('menuitem', { name: 'Resend' }).click()
+  await expect(getDeliveryStatus(3)).toContainText('Sending')
+  await expect(getDeliveryStatus(8)).toContainText('Sending')
 })
 
 test('delete several', async () => {

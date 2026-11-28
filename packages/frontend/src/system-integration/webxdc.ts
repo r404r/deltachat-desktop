@@ -58,10 +58,7 @@ export async function internalOpenWebxdc(
   ).name
   const account: Type.Account =
     await BackendRemote.rpc.getAccountInfo(accountId)
-  const displayname =
-    account.kind === 'Configured'
-      ? account.displayName || window.static_translate('unnamed')
-      : null
+  const displayname = account.kind === 'Configured' ? account.displayName : null
 
   runtime.openWebxdc(messageId, {
     accountId,
@@ -72,6 +69,10 @@ export async function internalOpenWebxdc(
   })
 }
 
-export async function openMapWebxdc(accountId: number, chatId?: number) {
-  runtime.openMapsWebxdc(accountId, chatId)
+export async function openMapWebxdc(
+  accountId: number,
+  chatId?: number,
+  contactId?: number
+) {
+  runtime.openMapsWebxdc(accountId, chatId, contactId)
 }

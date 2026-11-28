@@ -5,7 +5,7 @@ import { platform } from 'os'
 import { fileURLToPath } from 'url'
 import { Session } from 'electron/main'
 
-import { appWindowTitle } from '@deltachat-desktop/shared/constants.js'
+import { appName, appWindowTitle } from '@deltachat-desktop/shared/constants.js'
 import { getLogger } from '@deltachat-desktop/shared/logger.js'
 import {
   appIcon,
@@ -41,7 +41,15 @@ const RENDERER_RELOAD_COOLDOWN_MS = 30_000
 
 export function init(options: { hidden: boolean; hideMenuBar: boolean }) {
   if (window) {
-    return window.show()
+    window.show()
+
+    return {
+      mainWindow: window,
+      // Probably already loaded, so noop.
+      loadMainWindow: () => {
+        log.warn('loadMainWindow called after second call to `init`')
+      },
+    }
   }
 
   const defaults = windowDefaults()
@@ -87,8 +95,6 @@ export function init(options: { hidden: boolean; hideMenuBar: boolean }) {
   // issue: https://github.com/electron/electron/issues/22995
   // feature request for local dictionary: https://github.com/electron/electron/issues/22995
   session.defaultSession.setSpellCheckerDictionaryDownloadURL('https://00.00/')
-
-  window.loadFile(join(htmlDistDir(), defaults.main))
 
   window.once('ready-to-show', () => {
     if (!options.hidden) mainWindow.show()
@@ -146,6 +152,7 @@ export function init(options: { hidden: boolean; hideMenuBar: boolean }) {
   })
 
   const saveBounds = debounce(() => {
+    if (!window || window.isDestroyed()) return
     const bounds = window?.getBounds()
     if (bounds) {
       DesktopSettings.update({ bounds })
@@ -265,6 +272,12 @@ export function init(options: { hidden: boolean; hideMenuBar: boolean }) {
       return callback({ cancel: true })
     }
   )
+
+  return {
+    mainWindow,
+    loadMainWindow: () =>
+      mainWindow.loadFile(join(htmlDistDir(), defaults.main)),
+  }
 }
 
 async function promptUserAfterRendererCrash(
@@ -278,7 +291,7 @@ async function promptUserAfterRendererCrash(
   try {
     const { response } = await electron.dialog.showMessageBox(win, {
       type: 'warning',
-      title: 'Delta Chat had a problem',
+      title: `${appName} had a problem`,
       message:
         'The window stopped responding and could not recover automatically.',
       detail: `Reason: ${details.reason} (exit code ${details.exitCode})`,
@@ -343,7 +356,7 @@ export function toggleAlwaysOnTop() {
 }
 
 export function isAlwaysOnTop() {
-  return window ? window.isAlwaysOnTop() : false
+  return window && !window.isDestroyed() ? window.isAlwaysOnTop() : false
 }
 
 export function applyHideMenuBar(hide: boolean) {
@@ -367,7 +380,7 @@ export function toggleHideMenuBar() {
 }
 
 export function isHideMenuBar() {
-  return window ? window.autoHideMenuBar : false
+  return window && !window.isDestroyed() ? window.autoHideMenuBar : false
 }
 
 export function toggleDevTools() {

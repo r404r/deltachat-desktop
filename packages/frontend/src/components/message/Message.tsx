@@ -23,6 +23,8 @@ import {
   openMessageHTML,
   openWebxdc,
   enterEditMessageMode,
+  isMessageResendable,
+  confirmDialog,
 } from './messageFunctions'
 import Attachment from '../attachment/messageAttachment'
 import { isGenericAttachment, isImage } from '../attachment/Attachment'
@@ -68,6 +70,9 @@ import ForwardMessage from '../dialogs/ForwardMessage'
 import MessageDetail from '../dialogs/MessageDetail/MessageDetail'
 import ConfirmDeleteMessageDialog from '../dialogs/ConfirmDeleteMessage'
 import AlertDialog from '../dialogs/AlertDialog'
+import { unknownErrorToString } from '@deltachat-desktop/shared/unknownErrorToString'
+import { openMapWebxdc } from '../../system-integration/webxdc'
+import { DesktopSettingsStoreInstance } from '../../stores/settings'
 
 const log = getLogger('Message')
 
@@ -291,8 +296,6 @@ function buildContextMenu(
   const showAttachmentOptions = !!message.file
   const showCopyImage =
     !!message.file && isImage(message.viewType) && message.viewType !== 'Gif'
-  const showResend =
-    message.sender.id === C.DC_CONTACT_ID_SELF && message.viewType !== 'Call'
 
   // Do not show "reply" in read-only chats, and for info messages.
   // See
@@ -308,6 +311,13 @@ function buildContextMenu(
 
   // Do not show "react" for system messages
   const showSendReaction = showReactionsUi(message, chat)
+
+  // Core also refuses to pin messages that failed to send.
+  const showPin =
+    chat.isEncrypted &&
+    chat.canSend &&
+    !message.isInfo &&
+    message.state !== C.DC_STATE_OUT_FAILED
 
   // Only show in groups, don't show on info messages or outgoing messages
   const showReplyPrivately =
@@ -357,6 +367,28 @@ function buildContextMenu(
             message.savedMessageId,
           ])
         }
+      },
+    },
+    showPin && {
+      label: message.isPinned ? tx('unpin') : tx('pin'),
+      action: async () => {
+        if (!chat.isSelfTalk) {
+          const confirmed = await confirmDialog(
+            openDialog,
+            message.isPinned
+              ? tx('unpin_for_everyone_ask')
+              : tx('pin_for_everyone_ask'),
+            message.isPinned ? tx('unpin_for_everyone') : tx('pin_for_everyone')
+          )
+          if (!confirmed) {
+            return
+          }
+        }
+        BackendRemote.rpc.setPinnedMessageState(
+          accountId,
+          message.id,
+          !message.isPinned
+        )
       },
     },
     // Send emoji reaction
@@ -409,7 +441,7 @@ function buildContextMenu(
         ),
     },
     // Resend Message
-    showResend && {
+    isMessageResendable(message) && {
       label: tx('resend'),
       action: () => {
         BackendRemote.rpc.resendMessages(selectedAccountId(), [message.id])
@@ -448,29 +480,92 @@ function buildContextMenu(
         openDialog(ConfirmDeleteMessageDialog, {
           accountId,
           messageIds: [message.id],
-          loadedMessages: { [message.id]: message },
+          loadedMessages: { [message.id]: { kind: 'message', ...message } },
           chat,
         }),
       danger: true,
     },
   ]
 }
-function buildMultiselectContextMenu(
+async function buildMultiselectContextMenu(
   {
     accountId,
     messageIds,
-    message: clickedMessage,
+    loadedMessages,
     openDialog,
     chat,
   }: {
     accountId: number
     messageIds: Array<T.Message['id']>
-    message: T.Message
+    loadedMessages: {
+      [msgId: T.Message['id']]: T.MessageLoadResult | undefined
+    }
     openDialog: OpenDialog
     chat: T.FullChat
   },
   _clickTarget: HTMLAnchorElement | null
-): (false | ContextMenuItem)[] {
+): Promise<(false | ContextMenuItem)[]> {
+  // Load the messages that are missing from `loadedMessages`.
+  const allMessages: typeof loadedMessages = await (async () => {
+    const missingMessageIds = messageIds.filter(
+      // Note that here we are also "happy" with `m.kind === 'loadingError'`,
+      // because it's probably pointless to retry loading it.
+      id => loadedMessages[id] == undefined
+    )
+
+    if (missingMessageIds.length === 0) {
+      log.info('message context menu: all selected messages are loaded')
+      return loadedMessages
+    }
+
+    // It's rare but possible that some selected messages are not loaded,
+    // e.g. if the user did a contiguous selection between messages far apart,
+    // by getting to them through the message search.
+    log.info(
+      'message context menu: some selected messages are not loaded, will load them',
+      missingMessageIds
+    )
+
+    return {
+      ...loadedMessages,
+      ...(await BackendRemote.rpc
+        .getMessages(accountId, missingMessageIds)
+        .catch(e => {
+          log.warn('message context menu: failed to load missing messages', e)
+
+          return {}
+        })),
+    }
+  })()
+  function selectedMessagesIter() {
+    return messageIds.values().map(id => {
+      const message = allMessages[id]
+      if (message == null) {
+        log.warn(
+          `we were supposed to load all messages, but ID ${id} is missing`
+        )
+        return null
+      }
+
+      if (message.kind === 'loadingError') {
+        log.warn(`failed to load message ${id}`, message.error)
+        return null
+      }
+
+      return message
+    })
+  }
+
+  const messagesWithFile = () =>
+    selectedMessagesIter()
+      // If there are missing messages,
+      // still display the "Export Attachments" button.
+      // It's something that shouldn't really happen,
+      // and so it's not entirely clear if it'd be better
+      // to hide the button instead.
+      .filter(m => m != null)
+      .filter(m => m.file)
+
   const tx = window.static_translate
   return [
     {
@@ -481,13 +576,48 @@ function buildMultiselectContextMenu(
           sourceChatId: chat.id,
         }),
     },
+    // Note that on Android if any selected message has no attachment
+    // then "Export Attachments" is not displayed at all.
+    // https://github.com/deltachat/deltachat-android/blob/a5290d6275fec268ba242a5f00b204f2fa0fc0be/src/main/java/org/thoughtcrime/securesms/ConversationFragment.java#L437-L438
+    messagesWithFile().some(() => true) && {
+      label: tx('menu_export_attachments'),
+      action: () =>
+        runtime.downloadFiles(
+          messagesWithFile()
+            .map(m => ({
+              pathToSource: m.file!,
+              filename: m.fileName ?? m.file!,
+            }))
+            .toArray()
+        ),
+    },
+    selectedMessagesIter().every(
+      m =>
+        // Just assume that a message is resendable if it's missing:
+        // we'll simply get a Core error if the action really is impossible.
+        m == null || isMessageResendable(m)
+    ) && {
+      label: tx('resend'),
+      action: async () => {
+        try {
+          await BackendRemote.rpc.resendMessages(accountId, messageIds)
+        } catch (error) {
+          openDialog(AlertDialog, {
+            message: tx(
+              'error_x',
+              'could not resend messages: ' + unknownErrorToString(error)
+            ),
+          })
+        }
+      },
+    },
     {
       label: tx('delete'),
       action: () =>
         openDialog(ConfirmDeleteMessageDialog, {
           accountId,
           messageIds,
-          loadedMessages: { [clickedMessage.id]: clickedMessage },
+          loadedMessages: allMessages,
           chat,
         }),
       danger: true,
@@ -498,6 +628,10 @@ function buildMultiselectContextMenu(
 export default function Message(props: {
   chat: T.FullChat
   message: T.Message
+  // Why ref instead of the object itself? For fewer re-renders.
+  messageCacheRef: React.RefObject<{
+    [msgId: T.Message['id']]: T.MessageLoadResult | undefined
+  }>
   conversationType: ConversationType
 }) {
   const { message, conversationType, chat } = props
@@ -525,7 +659,7 @@ export default function Message(props: {
     focusAndMultiselect.selectedItems.has(message.id)
 
   const showContextMenu = useCallback(
-    (
+    async (
       event: React.MouseEvent<
         HTMLButtonElement | HTMLAnchorElement | HTMLDivElement,
         MouseEvent
@@ -578,10 +712,11 @@ export default function Message(props: {
         jumpToMessage,
       }
       const items = isMultiselectMember
-        ? buildMultiselectContextMenu(
+        ? await buildMultiselectContextMenu(
             {
               ...common,
               messageIds: [...focusAndMultiselect.selectedItems],
+              loadedMessages: props.messageCacheRef.current,
             },
             target
           )
@@ -600,6 +735,7 @@ export default function Message(props: {
       props.chat,
       conversationType,
       message,
+      props.messageCacheRef,
       isMultiselectMember,
       focusAndMultiselect.selectedItems,
       resetSelection,
@@ -713,7 +849,7 @@ export default function Message(props: {
         openDialog(ConfirmDeleteMessageDialog, {
           accountId,
           messageIds: [...messageIds],
-          loadedMessages: { [message.id]: message },
+          loadedMessages: props.messageCacheRef.current,
           chat,
         })
         return
@@ -805,9 +941,20 @@ export default function Message(props: {
     const isInvalidUnencryptedMail =
       message.systemMessageType === 'InvalidUnencryptedMail'
 
+    const isMessagePinnedInfo =
+      message.systemMessageType === 'MessagePinned' ||
+      message.systemMessageType === 'MessageUnpinned'
+
+    const isLocationStreamingEnabledInfo =
+      message.systemMessageType === 'LocationStreamingEnabled' &&
+      DesktopSettingsStoreInstance.state?.enableOnDemandLocationStreaming ===
+        true
+
     // Some info messages can be clicked by the user to receive further information
     const isInteractive =
       (isWebxdcInfo && message.parentId) ||
+      (isMessagePinnedInfo && message.parentId) ||
+      isLocationStreamingEnabledInfo ||
       message.infoContactId != null ||
       isProtectionEnabledMsg ||
       isInvalidUnencryptedMail
@@ -818,6 +965,18 @@ export default function Message(props: {
         if (isWebxdcInfo) {
           // open or focus the webxdc app
           openWebxdc(message)
+        } else if (isMessagePinnedInfo && message.parentId) {
+          jumpToMessage({
+            accountId,
+            msgId: message.parentId,
+            msgChatId: message.chatId,
+            highlight: true,
+            focus: true,
+            msgParentId: message.id,
+            scrollIntoViewArg: { block: 'center' },
+          })
+        } else if (isLocationStreamingEnabledInfo) {
+          openMapWebxdc(accountId, message.chatId, message.fromId)
         } else if (
           message.systemMessageType === 'GroupDescriptionChanged' &&
           (chat.chatType === 'Group' || chat.chatType === 'OutBroadcast')
@@ -1096,6 +1255,7 @@ export default function Message(props: {
               timestamp={message.timestamp * 1000}
               encrypted={message.showPadlock}
               isSavedMessage={isOrHasSavedMessage}
+              isPinned={message.isPinned}
               onClickError={() =>
                 openDialog(AlertDialog, {
                   message: message.error
@@ -1358,7 +1518,7 @@ function WebxdcMessageContent({
         <div className='document'>{info.document}</div>
         <div className='name'>{info.name}</div>
       </div>
-      <div className='summary'>{info.summary}</div>
+      <div className='summary'>{info.summary || tx('webxdc_app')}</div>
       <Button
         className={styles.startWebxdcButton}
         styling='primary'
