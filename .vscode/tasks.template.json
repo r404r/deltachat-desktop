@@ -7,6 +7,22 @@
 			"problemMatcher": ["$eslint-stylish"],
 			"label": "npm: check:lint",
 			"detail": "eslint . --ext .js,.ts,.tsx"
+		},
+		{
+			"type": "shell",
+			"command": "cargo fmt --all -- --check",
+			"options": { "cwd": "${workspaceFolder}" },
+			"problemMatcher": [],
+			"label": "cargo: fmt --check",
+			"detail": "repo root, same check as CI"
+		},
+		{
+			"type": "shell",
+			"command": "cargo clippy --workspace --tests --examples --locked",
+			"options": { "cwd": "${workspaceFolder}" },
+			"problemMatcher": ["$rustc"],
+			"label": "cargo: clippy",
+			"detail": "repo root, same check as CI"
 		}
 	]
 }
