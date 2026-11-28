@@ -2,7 +2,10 @@ import { C } from '@deltachat/jsonrpc-client'
 import { BackendRemote } from '../backend-com'
 import { unknownErrorToString } from '@deltachat-desktop/shared/unknownErrorToString'
 import { getLogger } from '@deltachat-desktop/shared/logger'
-import { parseFingerprintFromInfo } from '../utils/parseEncryptionInfo'
+import {
+  formatFingerprint,
+  parseFingerprintFromInfo,
+} from '../utils/parseEncryptionInfo'
 
 const log = getLogger('renderer/backend/key-management')
 
@@ -252,15 +255,6 @@ async function readSelfAddress(accountId: number): Promise<string> {
 function parseFingerprintFromQr(qr: string): string {
   const match = qr.match(/^OPENPGP4FPR:([A-Fa-f0-9]+)/i)
   return match ? match[1].toUpperCase() : ''
-}
-
-/**
- * Format a continuous hex fingerprint into groups of 4 chars separated by spaces,
- * e.g. "ABCD12345678..." → "ABCD 1234 5678 ..."
- */
-function formatFingerprint(hex: string): string {
-  if (!hex) return ''
-  return hex.match(/.{1,4}/g)?.join(' ') ?? hex
 }
 
 /**
