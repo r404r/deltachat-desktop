@@ -38,6 +38,7 @@ use tray::is_tray_icon_active;
 
 mod app_path;
 mod autostart;
+mod before_quit;
 mod blobs;
 #[cfg(desktop)]
 mod cli;
@@ -248,6 +249,7 @@ pub fn run() -> i32 {
             // in `capabilities`.
             greet,
             state::main_window_channels::set_main_window_channels,
+            before_quit::before_quit_done,
             run_config::get_frontend_run_config,
             deltachat_jsonrpc_request,
             ui_ready,
@@ -454,6 +456,7 @@ pub fn run() -> i32 {
                 startup_timestamp,
             ))?);
             app.manage(MainWindowChannels::new());
+            app.manage(before_quit::QuitCoordinator::new());
             // Note that `DeltaChatAppState::try_new` depends on
             // `MainWindowChannels` to be managed already.
             app.manage(tauri::async_runtime::block_on(DeltaChatAppState::try_new(
@@ -491,11 +494,19 @@ pub fn run() -> i32 {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
                     let res = || {
                         let minimize_to_tray = is_tray_icon_active(main_window_clone.app_handle())?;
-                        if cfg!(target_os = "macos") || minimize_to_tray {
-                            api.prevent_close();
-                            let _ = main_window_clone.hide();
-                        } else {
+                        let quits = before_quit::main_window_close_quits(
+                            cfg!(target_os = "macos"),
+                            minimize_to_tray,
+                        );
+                        // wry nulls the webview if this event returns without
+                        // prevent_close. request_exit only queues the exit, so
+                        // keep the window for both quit and hide. app.exit
+                        // still destroys it after onBeforeQuit.
+                        api.prevent_close();
+                        if quits {
                             main_window_clone.app_handle().exit(0);
+                        } else {
+                            let _ = main_window_clone.hide();
                         }
                         Ok::<(), anyhow::Error>(())
                     };
@@ -613,9 +624,10 @@ pub fn run() -> i32 {
     #[cfg(target_os = "macos")]
     let cloned_inner_appstate = inner_appstate.clone();
 
-    #[allow(clippy::single_match)]
     let exit_code = app.run_return(move |app_handle, run_event| match run_event {
-        // tauri::RunEvent::ExitRequested { code, api, .. } => {}
+        tauri::RunEvent::ExitRequested { code, api, .. } => {
+            on_exit_requested(app_handle, code, api);
+        }
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Opened { urls } => {
             if let Some(url) = urls.first().map(|s| s.to_string()) {
@@ -663,6 +675,80 @@ pub fn run() -> i32 {
         _ => {}
     });
     exit_code
+}
+
+/// UI-thread side of a real quit. The bounded wait is spawned off this thread.
+///
+/// `code` is the request from this `ExitRequested`. The finishing `app.exit`
+/// uses that same code. [`tauri::RESTART_EXIT_CODE`] is not waited on:
+/// `prevent_exit` does not apply to it, and Tauri restarts on the following `Exit`.
+fn on_exit_requested(app_handle: &AppHandle, code: Option<i32>, api: tauri::ExitRequestApi) {
+    if !before_quit::exit_code_can_wait(code) {
+        log::info!("restart exit is not cancellable; skipping onBeforeQuit");
+        return;
+    }
+    let Some(coord) = app_handle.try_state::<before_quit::QuitCoordinator>() else {
+        return;
+    };
+    match coord.on_exit_requested() {
+        before_quit::ExitRequest::Allow => {}
+        before_quit::ExitRequest::AlreadyPreparing => {
+            api.prevent_exit();
+        }
+        before_quit::ExitRequest::Start => {
+            api.prevent_exit();
+            let app = app_handle.clone();
+            let exit_code = before_quit::exit_code_to_finish(code);
+            spawn(async move {
+                let outcome = wait_for_before_quit(&app).await;
+                log::info!("before-quit finished: {outcome:?}");
+                if let Some(coord) = app.try_state::<before_quit::QuitCoordinator>() {
+                    coord.arm_exit();
+                }
+                app.exit(exit_code);
+            });
+        }
+    }
+}
+
+async fn wait_for_before_quit(app: &AppHandle) -> before_quit::QuitWait {
+    let Some(channels) = app.try_state::<MainWindowChannels>() else {
+        return before_quit::QuitWait::FrontendNotReady;
+    };
+    if !channels.is_ready().await {
+        log::info!("frontend is not ready; quitting without onBeforeQuit");
+        return before_quit::QuitWait::FrontendNotReady;
+    }
+    if let Err(err) = channels
+        .emit_event(state::main_window_channels::MainWindowEvents::BeforeQuit)
+        .await
+    {
+        log::warn!("onBeforeQuit was not delivered ({err}); quitting anyway");
+        return before_quit::QuitWait::FrontendNotReady;
+    }
+    // Own the coordinator before leaving this task. `State` still borrows `app`,
+    // and `spawn_blocking` requires `'static`.
+    let coord = {
+        let Some(guard) = app.try_state::<before_quit::QuitCoordinator>() else {
+            return before_quit::QuitWait::FrontendNotReady;
+        };
+        guard.inner().clone()
+    };
+    match tauri::async_runtime::spawn_blocking(move || {
+        coord.wait_bounded(before_quit::BEFORE_QUIT_TIMEOUT)
+    })
+    .await
+    {
+        Ok(true) => before_quit::QuitWait::Finished,
+        Ok(false) => {
+            log::warn!("onBeforeQuit timed out; quitting anyway");
+            before_quit::QuitWait::TimedOut
+        }
+        Err(err) => {
+            log::error!("onBeforeQuit wait stopped ({err}); quitting anyway");
+            before_quit::QuitWait::TimedOut
+        }
+    }
 }
 
 async fn cleanup(app_handle: &tauri::AppHandle) {
