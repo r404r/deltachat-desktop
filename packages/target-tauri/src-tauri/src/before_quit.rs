@@ -107,6 +107,10 @@ impl QuitCoordinator {
 
 /// Closing the main window quits only when the host is not hiding it.
 /// macOS close and an active tray both hide, matching the existing window handler.
+///
+/// Either result still keeps the window for this `CloseRequested`. wry drops
+/// the webview when the event returns without `prevent_close`, and
+/// `request_exit` has only queued the real exit.
 pub(crate) fn main_window_close_quits(host_is_macos: bool, tray_hides_window: bool) -> bool {
     !host_is_macos && !tray_hides_window
 }
@@ -212,6 +216,24 @@ mod tests {
         assert!(!main_window_close_quits(true, true));
         assert!(!main_window_close_quits(false, true));
         assert!(main_window_close_quits(false, false));
+    }
+
+    #[test]
+    fn close_requested_keeps_the_window_before_exit_or_hide() {
+        let src = include_str!("lib.rs");
+        let start = src
+            .find("if let tauri::WindowEvent::CloseRequested { api, .. } = ev {")
+            .expect("main close handler");
+        let handler = &src[start..start + 1200];
+        let decide = handler
+            .find("main_window_close_quits")
+            .expect("quit or hide decision");
+        let keep = handler.find("api.prevent_close()").expect("keep window");
+        let exit = handler.find(".exit(0)").expect("queued quit");
+        let hide = handler.find(".hide()").expect("hide");
+        assert!(decide < keep);
+        assert!(keep < exit);
+        assert!(keep < hide);
     }
 
     #[test]

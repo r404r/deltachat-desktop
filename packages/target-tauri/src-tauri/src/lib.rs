@@ -494,15 +494,18 @@ pub fn run() -> i32 {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
                     let res = || {
                         let minimize_to_tray = is_tray_icon_active(main_window_clone.app_handle())?;
-                        // macOS close and hide-to-tray stay hide. A real quit
-                        // goes through `exit`, which waits for `onBeforeQuit`.
-                        if before_quit::main_window_close_quits(
+                        let quits = before_quit::main_window_close_quits(
                             cfg!(target_os = "macos"),
                             minimize_to_tray,
-                        ) {
+                        );
+                        // wry nulls the webview if this event returns without
+                        // prevent_close. request_exit only queues the exit, so
+                        // keep the window for both quit and hide. app.exit
+                        // still destroys it after onBeforeQuit.
+                        api.prevent_close();
+                        if quits {
                             main_window_clone.app_handle().exit(0);
                         } else {
-                            api.prevent_close();
                             let _ = main_window_clone.hide();
                         }
                         Ok::<(), anyhow::Error>(())
