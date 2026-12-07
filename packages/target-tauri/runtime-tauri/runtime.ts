@@ -89,7 +89,6 @@ type MainWindowEvents =
 
 const events = new Channel<MainWindowEvents>()
 const jsonrpc = new Channel<yerpc.Message>()
-invoke('set_main_window_channels', { jsonrpc, events })
 
 class TauriTransport extends yerpc.BaseTransport {
   constructor(private callCounterFunction: (label: string) => void) {
@@ -128,6 +127,13 @@ const isWindowsOS = navigator.userAgent.includes('Win')
 class TauriRuntime implements Runtime {
   constructor() {
     this.getActiveTheme = this.getActiveTheme.bind(this)
+    // Channel does not replay messages sent before onmessage is set.
+    // Rust can deliver beforeQuit as soon as it receives this channel.
+    events.onmessage = event => {
+      if (event.event === 'beforeQuit') {
+        void this.runBeforeQuit()
+      }
+    }
   }
   emitUIFullyReady(): void {
     invoke('ui_frontend_ready')
@@ -737,12 +743,21 @@ class TauriRuntime implements Runtime {
   onResumeFromSleep: (() => void) | undefined
   onToggleNotifications: (() => void) | undefined
   onBeforeQuit: (() => Promise<void>) | undefined
+  private reportBeforeQuitError(error: unknown): void {
+    if (this.log) {
+      this.log.error('onBeforeQuit failed', error)
+      return
+    }
+    // initialize assigns log only after several awaits.
+    // eslint-disable-next-line no-console
+    console.error('onBeforeQuit failed', error)
+  }
   private runBeforeQuit = singleFlight(() =>
     finishBeforeQuit(
       () => this.onBeforeQuit?.(),
       () => invoke('before_quit_done'),
       error => {
-        this.log.error('onBeforeQuit failed', error)
+        this.reportBeforeQuitError(error)
       }
     )
   )
@@ -769,3 +784,4 @@ const mediaTypeToPermission: Record<MediaType, string> = {
 }
 
 ;(window as any).r = new TauriRuntime()
+invoke('set_main_window_channels', { jsonrpc, events })
