@@ -4,16 +4,13 @@
  * The default Channel handler does not replay messages that arrived earlier.
  */
 import assert from 'node:assert/strict'
-import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import { test, before, after } from 'node:test'
-import { pathToFileURL } from 'node:url'
 
 import esbuild from 'esbuild'
 
-const fixtureDir = '/data/work/deltachat-quit-early-fixture-2026-12-07'
-const outfile = path.join(fixtureDir, 'runtime.mjs')
 const packageRoot = path.resolve(import.meta.dirname, '..')
+let runtimeUrl: string
 
 const rejections: unknown[] = []
 function onRejection(reason: unknown) {
@@ -24,8 +21,7 @@ type MainEvent = { event: string; data?: unknown }
 
 before(async () => {
   process.on('unhandledRejection', onRejection)
-  await rm(fixtureDir, { recursive: true, force: true })
-  await esbuild.build({
+  const { outputFiles } = await esbuild.build({
     absWorkingDir: packageRoot,
     entryPoints: ['runtime-tauri/runtime.ts'],
     bundle: true,
@@ -33,17 +29,17 @@ before(async () => {
     platform: 'browser',
     target: 'es2022',
     keepNames: true,
-    outfile,
+    write: false,
     banner: {
       js: 'const window = globalThis.window\nconst navigator = globalThis.navigator\n',
     },
     logLevel: 'silent',
   })
+  runtimeUrl = `data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`
 })
 
-after(async () => {
+after(() => {
   process.off('unhandledRejection', onRejection)
-  await rm(fixtureDir, { recursive: true, force: true })
 })
 
 let loadCount = 0
@@ -89,7 +85,10 @@ function createHarness(options?: { deliverOnRegister?: boolean }) {
       convertFileSrc(filePath: string) {
         return filePath
       },
-      invoke(cmd: string, args?: { events?: { id: number; toJSON?: () => string } }) {
+      invoke(
+        cmd: string,
+        args?: { events?: { id: number; toJSON?: () => string } }
+      ) {
         commands.push(cmd)
         if (cmd === 'set_main_window_channels' && args?.events) {
           channelJson = String(args.events.toJSON?.())
@@ -176,9 +175,10 @@ type RuntimeHandle = {
 
 async function loadRuntime(options?: { deliverOnRegister?: boolean }) {
   const harness = createHarness(options)
-  globalThis.window = harness.window as unknown as Window & typeof globalThis.window
+  globalThis.window = harness.window as unknown as Window &
+    typeof globalThis.window
   loadCount += 1
-  await import(`${pathToFileURL(outfile).href}?n=${loadCount}`)
+  await import(`${runtimeUrl}#${loadCount}`)
   const runtime = harness.window.r
   if (!runtime) {
     throw new Error('runtime did not assign window.r')
@@ -203,14 +203,6 @@ test('registration-time beforeQuit acks once before initialize starts', async ()
   rejections.length = 0
   const { harness } = await loadRuntime({ deliverOnRegister: true })
   await flush()
-  console.log(
-    JSON.stringify({
-      case: 'register',
-      channel: harness.channelJson(),
-      commands: harness.commands,
-      acks: harness.ackCount(),
-    })
-  )
   assert.match(harness.channelJson(), /^__CHANNEL__:\d+$/)
   assert.equal(harness.commands[0], 'set_main_window_channels')
   assert.equal(harness.commands.includes('get_frontend_run_config'), false)
@@ -244,15 +236,6 @@ test('beforeQuit during initialize acks once and is not replayed', async () => {
   harness.deliver({ event: 'beforeQuit' })
   await flush()
   harness.deliver({ event: 'showAboutDialog' })
-  console.log(
-    JSON.stringify({
-      case: 'during-initialize',
-      commands: harness.commands,
-      order: harness.order,
-      acks: harness.ackCount(),
-      dialog,
-    })
-  )
   assert.equal(harness.ackCount(), 2)
   assert.deepEqual(
     harness.order.filter(item => item === 'hook' || item === 'done'),
@@ -262,35 +245,25 @@ test('beforeQuit during initialize acks once and is not replayed', async () => {
   assert.equal(rejections.length, 0)
 })
 
-test('a throwing hook before the logger exists still acks once', async () => {
+test('a throwing hook before the logger exists still acks once', async t => {
   rejections.length = 0
   const { harness, runtime } = await loadRuntime()
   const logged: string[] = []
-  const original = console.error
-  console.error = (...args: unknown[]) => {
+  t.mock.method(console, 'error', (...args: unknown[]) => {
     logged.push(args.map(item => String(item)).join(' '))
+  })
+  runtime.onBeforeQuit = async () => {
+    throw new Error('draft failed')
   }
-  try {
-    runtime.onBeforeQuit = async () => {
-      throw new Error('draft failed')
-    }
-    harness.deliver({ event: 'beforeQuit' })
-    await flush()
-  } finally {
-    console.error = original
-  }
-  console.log(
-    JSON.stringify({
-      case: 'logger-missing',
-      acks: harness.ackCount(),
-      logged,
-      rejections: rejections.map(item => String(item)),
-    })
-  )
+  harness.deliver({ event: 'beforeQuit' })
+  await flush()
   assert.equal(harness.ackCount(), 1)
   assert.equal(rejections.length, 0)
   assert.equal(
-    logged.some(line => line.includes('onBeforeQuit failed') && line.includes('draft failed')),
+    logged.some(
+      line =>
+        line.includes('onBeforeQuit failed') && line.includes('draft failed')
+    ),
     true
   )
 })
