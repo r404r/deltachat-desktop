@@ -192,7 +192,7 @@ export function init(options: { hidden: boolean; hideMenuBar: boolean }) {
     'accessibility-events',
     'clipboard-sanitized-write',
     // not used:
-    //  "display-capture", - not used
+    //  "display-capture", - screen sharing only happens in the calls window
     //  "geolocation", - not used
     //  "midi" - not used
     //  "midiSysex" - not used
@@ -342,6 +342,30 @@ export function send(channel: string, ...args: any[]) {
   } catch (error) {
     log.error('can not send message to window, error:', error)
   }
+}
+
+/**
+ * Lets the renderer finish pending work (e.g. saving drafts) before quitting.
+ * Resolves when the renderer reports it is done, or after `timeoutMs`.
+ */
+export function prepareRendererForQuit(timeoutMs: number): Promise<void> {
+  if (!window || window.isDestroyed() || rendererGone) {
+    return Promise.resolve()
+  }
+  const ipc = window.webContents.ipc
+  return new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timeout)
+      ipc.removeListener('before-quit-done', done)
+      resolve()
+    }
+    const timeout = setTimeout(() => {
+      log.warn('renderer did not finish its before-quit work in time')
+      done()
+    }, timeoutMs)
+    ipc.on('before-quit-done', done)
+    send('before-quit')
+  })
 }
 
 export function show() {
