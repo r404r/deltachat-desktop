@@ -35,6 +35,8 @@ pub enum MainWindowEvents {
     ToggleNotifications,
     OnThemeUpdate,
     DeepLinkOpened(String),
+    /// Ask the main window to run `runtime.onBeforeQuit` before a real quit.
+    BeforeQuit,
     #[serde(rename_all = "camelCase")]
     NotificationClick {
         account_id: u32,
@@ -115,6 +117,10 @@ impl MainWindowChannels {
             .await?;
         //IDEA: mobile would need to close the webxdc view
         Ok(())
+    }
+
+    pub(crate) async fn is_ready(&self) -> bool {
+        self.inner.read().await.is_some()
     }
 
     pub(crate) async fn emit_event(&self, event: MainWindowEvents) -> anyhow::Result<()> {

@@ -493,7 +493,7 @@ importers:
         version: link:../shared
       '@deltachat/jsonrpc-client':
         specifier: 'catalog:'
-        version: 2.69.0(ws@8.21.0)
+        version: 2.69.0(ws@8.23.1)
       '@tauri-apps/cli':
         specifier: ^2.11.2
         version: 2.12.6

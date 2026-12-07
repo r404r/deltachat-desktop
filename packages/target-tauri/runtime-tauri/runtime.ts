@@ -38,6 +38,8 @@ import type {
 import type { setLogHandler as setLogHandlerFunction } from '@deltachat-desktop/shared/logger.js'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 
+import { finishBeforeQuit, singleFlight } from './before-quit'
+
 let logJsonrpcConnection = false
 
 type MainWindowEvents =
@@ -80,6 +82,9 @@ type MainWindowEvents =
   | {
       event: 'deepLinkOpened'
       data: string
+    }
+  | {
+      event: 'beforeQuit'
     }
 
 const events = new Channel<MainWindowEvents>()
@@ -361,6 +366,8 @@ class TauriRuntime implements Runtime {
         this.onOpenQrUrl?.(event.data)
       } else if (event.event === 'notificationClick') {
         this.notificationCallback?.(event.data)
+      } else if (event.event === 'beforeQuit') {
+        void this.runBeforeQuit()
       }
     }
     getCurrentWebview().onDragDropEvent(event => {
@@ -729,6 +736,16 @@ class TauriRuntime implements Runtime {
     | undefined
   onResumeFromSleep: (() => void) | undefined
   onToggleNotifications: (() => void) | undefined
+  onBeforeQuit: (() => Promise<void>) | undefined
+  private runBeforeQuit = singleFlight(() =>
+    finishBeforeQuit(
+      () => this.onBeforeQuit?.(),
+      () => invoke('before_quit_done'),
+      error => {
+        this.log.error('onBeforeQuit failed', error)
+      }
+    )
+  )
   onDesktopSettingChanged:
     | (<T extends keyof DesktopSettingsType>(
         key: T,

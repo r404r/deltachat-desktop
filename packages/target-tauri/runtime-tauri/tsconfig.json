@@ -6,5 +6,6 @@
     "allowJs": false,
     "moduleResolution": "bundler",
     "noUncheckedIndexedAccess": true
-  }
+  },
+  "exclude": ["**/*.test.ts"]
 }

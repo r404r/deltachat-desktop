@@ -34,6 +34,8 @@ permissions = [
     "core:window:allow-set-overlay-icon",
 
     "allow-set-main-window-channels",
+    # Ack for onBeforeQuit. Not granted to help, html, or webxdc windows.
+    "allow-before-quit-done",
     "allow-get-frontend-run-config",
     "allow-deltachat-jsonrpc-request",
 
