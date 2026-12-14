@@ -1,7 +1,10 @@
 import { useEffect } from 'react'
 
 import { runtime } from '@deltachat-desktop/runtime-interface'
+import { getLogger } from '@deltachat-desktop/shared/logger'
 import useDialog from '../../hooks/dialog/useDialog'
+
+const log = getLogger('settings/language-reload')
 
 /**
  * The locale the UI had before the first language change in the settings,
@@ -10,11 +13,27 @@ import useDialog from '../../hooks/dialog/useDialog'
 let localeOfCachedStrings: string | null = null
 let reloadPending = false
 let noDialogsOpen = false
+let preparingReload = false
 
-function reloadIfIdle() {
-  if (reloadPending && noDialogsOpen) {
-    reloadPending = false
-    runtime.reloadWebContent()
+async function reloadIfIdle() {
+  if (!reloadPending || !noDialogsOpen || preparingReload) {
+    return
+  }
+
+  preparingReload = true
+  try {
+    // A WebView reload bypasses the native quit path that flushes drafts.
+    await runtime.onBeforeQuit?.()
+
+    // Settings may have reopened or returned to the original language.
+    if (reloadPending && noDialogsOpen) {
+      reloadPending = false
+      runtime.reloadWebContent()
+    }
+  } catch (error) {
+    log.error('failed to prepare language reload', error)
+  } finally {
+    preparingReload = false
   }
 }
 
@@ -34,7 +53,7 @@ export function languageChangedInSettings(
 ) {
   localeOfCachedStrings ??= previousLocale
   reloadPending = newLocale !== localeOfCachedStrings
-  reloadIfIdle()
+  void reloadIfIdle()
 }
 
 /**
@@ -44,6 +63,6 @@ export function useReloadAfterLanguageChange() {
   const { hasOpenDialogs } = useDialog()
   useEffect(() => {
     noDialogsOpen = !hasOpenDialogs
-    reloadIfIdle()
+    void reloadIfIdle()
   }, [hasOpenDialogs])
 }
