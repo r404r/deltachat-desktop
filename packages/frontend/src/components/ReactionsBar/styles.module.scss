@@ -13,14 +13,20 @@
 }
 
 .reactionsBarPopover {
+  position: fixed;
+  inset: auto;
+  width: max-content;
+  margin: 0;
   border: none;
+  padding: 0;
   background: none;
   // User agent sets it to `auto`, which results in a scroll bar
   // during the open animation.
   overflow: visible;
+}
 
-  position-area: top;
-  position-try-fallbacks: flip-block;
+.reactionsBarPopoverContent {
+  width: max-content;
 }
 
 .reactionsBar {

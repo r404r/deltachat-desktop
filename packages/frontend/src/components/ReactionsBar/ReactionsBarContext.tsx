@@ -10,6 +10,7 @@ import React, {
 import ReactionsShortcutBar from '.'
 import { getLogger } from '@deltachat-desktop/shared/logger'
 
+import { getReactionsBarPlacement } from './placement'
 import styles from './styles.module.scss'
 
 import type { PropsWithChildren } from 'react'
@@ -34,8 +35,8 @@ export const ReactionsBarContext =
 
 export const ReactionsBarProvider = ({ children }: PropsWithChildren<{}>) => {
   const [barArgs, setBarArgs] = useState<ShowReactionBar | null>(null)
-  const anchorRef = useRef<HTMLDivElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
 
   const showReactionsBar = useCallback((args: ShowReactionBar) => {
     setBarArgs(args)
@@ -90,37 +91,50 @@ export const ReactionsBarProvider = ({ children }: PropsWithChildren<{}>) => {
   }, [barArgs, hideReactionsBar])
 
   useLayoutEffect(() => {
-    if (barArgs != null) {
-      if (popoverRef.current == null) {
-        log.error(
-          'failed to show reactions bar: popover element is not mounted'
-        )
-        return
-      }
-      if (anchorRef.current == null) {
-        log.warn(
-          'cannot properly position the reactions bar: the anchor element is not mounted'
-        )
-      }
+    if (barArgs == null) {
+      return
+    }
 
-      popoverRef.current.showPopover({
-        source: anchorRef.current ?? undefined,
+    const popover = popoverRef.current
+    const content = contentRef.current
+    if (popover == null || content == null) {
+      log.error('failed to show reactions bar: popover is not mounted')
+      return
+    }
+
+    const positionPopover = () => {
+      const { left, top, maxWidth, maxHeight, scrollable } =
+        getReactionsBarPlacement(
+          barArgs,
+          { width: content.offsetWidth, height: content.offsetHeight },
+          { width: window.innerWidth, height: window.innerHeight }
+        )
+      Object.assign(popover.style, {
+        left: `${left}px`,
+        top: `${top}px`,
+        maxWidth: `${maxWidth}px`,
+        maxHeight: `${maxHeight}px`,
+        overflow: scrollable ? 'auto' : '',
       })
+    }
+
+    // Keep native dismissal and focus restoration. Position the open popover
+    // before paint, without requiring CSS anchors or showPopover({ source }).
+    popover.showPopover()
+    positionPopover()
+
+    // The emoji picker can replace the shortcut row without reopening it.
+    const observer = new ResizeObserver(positionPopover)
+    observer.observe(content)
+    window.addEventListener('resize', positionPopover)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', positionPopover)
     }
   }, [barArgs])
 
   return (
     <ReactionsBarContext.Provider value={value}>
-      <div
-        ref={anchorRef}
-        style={{
-          position: 'fixed',
-          inlineSize: 0,
-          blockSize: 0,
-          left: barArgs?.x,
-          top: barArgs?.y,
-        }}
-      />
       <div
         ref={popoverRef}
         popover='auto'
@@ -132,14 +146,16 @@ export const ReactionsBarProvider = ({ children }: PropsWithChildren<{}>) => {
           }
         }}
       >
-        {barArgs !== null && (
-          <ReactionsShortcutBar
-            key={barArgs.messageId}
-            messageId={barArgs.messageId}
-            myReaction={barArgs.myReaction}
-            onClick={hideReactionsBar}
-          />
-        )}
+        <div ref={contentRef} className={styles.reactionsBarPopoverContent}>
+          {barArgs !== null && (
+            <ReactionsShortcutBar
+              key={barArgs.messageId}
+              messageId={barArgs.messageId}
+              myReaction={barArgs.myReaction}
+              onClick={hideReactionsBar}
+            />
+          )}
+        </div>
       </div>
       {children}
     </ReactionsBarContext.Provider>
