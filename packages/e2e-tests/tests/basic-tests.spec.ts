@@ -242,6 +242,8 @@ test('message menu items presence', async () => {
 })
 
 test('React to a message', async () => {
+  const userB = existingProfiles[1]!
+  await selectChat(page, userB.name)
   const someMessage = page.getByLabel('Messages').getByText('Hello').first()
   const reactionsBar = await openReactionsBar(page, someMessage)
   await expect(reactionsBar.getByRole('menuitemradio').first()).toBeFocused()
@@ -252,9 +254,6 @@ test('React to a message', async () => {
   ).not.toBeVisible()
 
   // Open again with Ctrl + R
-  // Click to transfer focus. We shouldn't have to require it probably,
-  // but this is how it works now.
-  await someMessage.click()
   await page.keyboard.press('ControlOrMeta+R')
   await expect(reactionsBar.getByRole('menuitemradio').first()).toBeFocused()
 
@@ -263,7 +262,6 @@ test('React to a message', async () => {
   await page.getByRole('menuitemradio', { name: '❤️' }).click()
 
   await expect(chatList).toContainText('You reacted ❤️ to "Hello')
-  await someMessage.click()
   await page.keyboard.press('ControlOrMeta+R')
   await expect(page.getByRole('menuitemradio', { name: '❤️' })).toBeChecked()
 
@@ -548,6 +546,32 @@ test('Escape closes the chat', async () => {
   await expect(
     page.locator('textarea.create-or-edit-message-input')
   ).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(
+    page.locator('textarea.create-or-edit-message-input')
+  ).not.toBeVisible()
+  await expect(
+    page.getByLabel('Chats').getByRole('tab', { selected: true })
+  ).toHaveCount(0)
+})
+test("Escape doesn't close the chat if focus is outside chat view", async () => {
+  const userB = existingProfiles[1]!
+  await selectChat(page, userB.name)
+  await page.getByRole('button', { name: 'New Chat' }).focus()
+
+  await page.keyboard.press('Escape')
+  await expect(
+    page.locator('textarea.create-or-edit-message-input')
+  ).toBeVisible()
+  await expect(
+    page.getByLabel('Chats').getByRole('tab', { selected: true })
+  ).toHaveCount(1)
+})
+test('Escape closes the chat when chat header is focused', async () => {
+  const userB = existingProfiles[1]!
+  await selectChat(page, userB.name)
+  await page.getByRole('button', { name: 'Apps & Media' }).focus()
+
   await page.keyboard.press('Escape')
   await expect(
     page.locator('textarea.create-or-edit-message-input')
