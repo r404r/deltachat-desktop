@@ -94,14 +94,15 @@ test('instant onboarding with contact invite link', async ({ browserName }) => {
     'confirm-qr-code',
     'add-account-button',
     'create-account-button',
-    'other-login-button',
     'scan-qr-login',
     'paste',
   ])
 
   await createProfileAndJoinChat(userA.name, userNameB, page)
   await expect(
-    page.locator('.chat-list .chat-list-item').filter({ hasText: userA.name })
+    page
+      .locator('.chat-list')
+      .getByRole('tab', { name: userA.name, selected: true })
   ).toHaveCount(1)
 })
 
@@ -133,7 +134,6 @@ test('instant onboarding with withdrawn and revived invite link', async ({
   await clickThroughTestIds(page, [
     'add-account-button',
     'create-account-button',
-    'other-login-button',
     'scan-qr-login',
     'paste',
   ])
@@ -159,7 +159,6 @@ test('instant onboarding with withdrawn and revived invite link', async ({
     'confirm-qr-code',
     'add-account-button',
     'create-account-button',
-    'other-login-button',
     'scan-qr-login',
     'paste',
   ])
@@ -209,8 +208,10 @@ test('onboarding with manual credentials', async ({ browserName }) => {
   await expect(nameInput).toBeVisible()
   await nameInput.fill(newUsername)
 
-  await page.getByTestId('other-login-button').click()
-  await page.getByTestId('manual-email-login').click()
+  await page.getByRole('button', { name: 'More Options' }).click()
+  await page
+    .getByRole('menuitem', { name: 'Use Classic Email as Relay' })
+    .click()
   await page.locator('#addr').fill(address)
   await page.locator('#password').fill(password)
   await page.getByTestId('login-with-credentials').click()
@@ -284,7 +285,6 @@ test('wrong qr code for onboarding shows error message', async ({
 
   await clickThroughTestIds(page, [
     'create-account-button',
-    'other-login-button',
     'scan-qr-login',
     'paste',
   ])
@@ -313,6 +313,24 @@ test('wrong qr code for onboarding shows error message', async ({
   // Wait fot the unconfigured account to truly get deleted,
   // otherwise `afterEach` will fail.
   await expect(accounts).toHaveCount(priorCount - 1)
+})
+
+test('cancelling onboarding after a reload returns to a configured profile', async () => {
+  const accounts = page.getByLabel('profile').getByRole('tab')
+  const priorCount = await accounts.count()
+  await page.getByTestId('add-account-button').click()
+  await expect(accounts).toHaveCount(priorCount + 1)
+  // Like an app restart during onboarding: the in-memory info about
+  // the previous profile is lost.
+  await page.reload()
+  await page
+    .getByTestId('onboarding-dialog')
+    .getByTestId('dialog-header-close')
+    .click()
+  await expect(accounts).toHaveCount(priorCount)
+  await expect(
+    page.getByLabel('profile').getByRole('tab', { selected: true })
+  ).toHaveCount(1)
 })
 
 test('instant onboarding fails with withdrawn group invite link', async ({
@@ -355,7 +373,6 @@ test('instant onboarding fails with withdrawn group invite link', async ({
   await clickThroughTestIds(page, [
     'add-account-button',
     'create-account-button',
-    'other-login-button',
     'scan-qr-login',
     'paste',
   ])
@@ -367,10 +384,15 @@ test('instant onboarding fails with withdrawn group invite link', async ({
   await page.locator('#displayName').fill(newUserName)
   await page.getByTestId('login-button').click()
 
-  // Wait for the new account to become active
-  const newAccountList = page.locator('.styles_module_account')
-  await expect(newAccountList.last()).toHaveClass(
-    /(^|\s)styles_module_active(\s|$)/
+  await expect(
+    page
+      .locator('.chat-list')
+      .getByRole('tab', { name: groupName, selected: true })
+  ).toHaveCount(1)
+  await expect(
+    page.getByRole('list', { name: 'Messages' }).getByRole('listitem').last()
+  ).toContainText(
+    'Alice invited you to join this group. Waiting for the device of Alice to reply…'
   )
 
   // Switch to userA and verify the new user is NOT in the group
@@ -411,7 +433,6 @@ test('instant onboarding works with DCLOGIN qr code', async ({
   await clickThroughTestIds(page, [
     'add-account-button',
     'create-account-button',
-    'other-login-button',
     'scan-qr-login',
     'paste',
   ])

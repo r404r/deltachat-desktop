@@ -672,11 +672,6 @@ export default function Message(props: {
       const handleReactClick = (
         reactClickEvent: React.MouseEvent<Element, MouseEvent>
       ) => {
-        // We don't want `OutsideClickHelper` to catch this event, causing
-        // the reaction bar to directly hide again when switching to other
-        // messages by clicking the "react" button
-        reactClickEvent.stopPropagation()
-
         const reactClickEventPos = mouseEventToPosition(reactClickEvent)
         // `reactClickEventPos` might have a wrong ((0, 0)) position
         // if the "react" button was activated with keyboard,
@@ -873,6 +868,10 @@ export default function Message(props: {
       // The same goes for the `useRovingTabindex` code in Gallery.
       if (
         e.target instanceof HTMLMediaElement &&
+        // `Escape` is to be handled by `focusAndMultiselect.onKeyDown()`.
+        // It may `stopPropagation()` so that the chat doesn't get closed
+        // when multiselect is still active.
+        e.code !== 'Escape' &&
         // This is purely for future-proofing, in case
         // the media element is a direct item of the roving tabindex widget,
         // and not merely a child of such an item.
